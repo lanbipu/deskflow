@@ -435,6 +435,22 @@ void MSWindowsDesks::deskMouseRelativeMove(int32_t dx, int32_t dy) const
   // that won't happen.  even if it does, the next mouse move will
   // correct the position.
 
+  // Custom: scale dx/dy by env var DESKFLOW_MOUSE_RELATIVE_FACTOR
+  // (default 1.0, clamp 0 < v <= 10). Read once per process.
+  static const double s_factor = []() {
+    char buf[32] = {0};
+    size_t len = 0;
+    if (getenv_s(&len, buf, sizeof(buf), "DESKFLOW_MOUSE_RELATIVE_FACTOR") == 0 && len > 1) {
+      const double v = std::atof(buf);
+      if (v > 0.0 && v <= 10.0) {
+        return v;
+      }
+    }
+    return 1.0;
+  }();
+  const int32_t scaled_dx = static_cast<int32_t>(dx * s_factor);
+  const int32_t scaled_dy = static_cast<int32_t>(dy * s_factor);
+
   // save mouse speed & acceleration
   int oldSpeed[4];
   bool accelChanged =
@@ -448,7 +464,7 @@ void MSWindowsDesks::deskMouseRelativeMove(int32_t dx, int32_t dy) const
   }
 
   // move relative to mouse position
-  send_mouse_input(MOUSEEVENTF_MOVE, dx, dy, 0);
+  send_mouse_input(MOUSEEVENTF_MOVE, scaled_dx, scaled_dy, 0);
 
   // restore mouse speed & acceleration
   if (accelChanged) {
