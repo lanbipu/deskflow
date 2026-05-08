@@ -1725,7 +1725,11 @@ void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
   // the mouse isn't actually moving because we're expecting some
   // program on the secondary screen to warp the mouse on us, so we
   // have no idea where it really is.
-  if (m_relativeMoves && isLockedToScreenServer()) {
+  // Custom: drop isLockedToScreenServer() guard so relativeMouseMoves=true
+  // unconditionally sends relative deltas to secondary clients. This makes
+  // the per-client DESKFLOW_MOUSE_RELATIVE_FACTOR multiplier reachable
+  // without forcing scroll-lock / lock-to-screen mode on the server.
+  if (m_relativeMoves) {
     LOG_DEBUG2("relative move on %s by %d,%d", getName(m_active).c_str(), dx, dy);
     m_active->mouseRelativeMove(dx, dy);
     return;

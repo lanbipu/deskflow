@@ -440,16 +440,21 @@ void MSWindowsDesks::deskMouseRelativeMove(int32_t dx, int32_t dy) const
   static const double s_factor = []() {
     char buf[32] = {0};
     size_t len = 0;
+    double v = 1.0;
+    bool fromEnv = false;
     if (getenv_s(&len, buf, sizeof(buf), "DESKFLOW_MOUSE_RELATIVE_FACTOR") == 0 && len > 1) {
-      const double v = std::atof(buf);
-      if (v > 0.0 && v <= 10.0) {
-        return v;
+      const double parsed = std::atof(buf);
+      if (parsed > 0.0 && parsed <= 10.0) {
+        v = parsed;
+        fromEnv = true;
       }
     }
-    return 1.0;
+    LOG_NOTE("DESKFLOW_MOUSE_RELATIVE_FACTOR=%.2f (%s)", v, fromEnv ? "from env" : "default");
+    return v;
   }();
   const int32_t scaled_dx = static_cast<int32_t>(dx * s_factor);
   const int32_t scaled_dy = static_cast<int32_t>(dy * s_factor);
+  LOG_DEBUG2("relative inject scaled %d,%d -> %d,%d (factor=%.2f)", dx, dy, scaled_dx, scaled_dy, s_factor);
 
   // save mouse speed & acceleration
   int oldSpeed[4];
