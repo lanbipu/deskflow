@@ -1876,6 +1876,22 @@ void Server::onMouseWheel(int32_t xDelta, int32_t yDelta)
   LOG_DEBUG1("onMouseWheel %+d,%+d", xDelta, yDelta);
   assert(m_active != nullptr);
 
+  // Custom: scale wheel delta by env var DESKFLOW_WHEEL_ADJUSTMENT
+  // (default 1.0). Mirrors DESKFLOW_MOUSE_ADJUSTMENT in onMouseMoveSecondary.
+  // Useful for slowing down scroll when secondary OS handles wheel deltas
+  // differently from the primary (e.g. macOS server -> Windows secondary).
+  const static auto adjustEnv = "DESKFLOW_WHEEL_ADJUSTMENT";
+  if (const char *envVal = std::getenv(adjustEnv); envVal) {
+    try {
+      double multiplier = std::stod(envVal);
+      xDelta = static_cast<int32_t>(std::round(xDelta * multiplier));
+      yDelta = static_cast<int32_t>(std::round(yDelta * multiplier));
+      LOG_DEBUG1("adjusted wheel x %.2f: %+d,%+d", multiplier, xDelta, yDelta);
+    } catch (const std::exception &e) {
+      LOG_ERR("invalid %s value: %s", adjustEnv, e.what());
+    }
+  }
+
   // relay
   m_active->mouseWheel(xDelta, yDelta);
 }
