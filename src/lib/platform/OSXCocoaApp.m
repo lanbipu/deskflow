@@ -9,6 +9,7 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreData/CoreData.h>
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -40,5 +41,21 @@ void runCocoaApp()
 
 void stopCocoaLoop()
 {
-  [NSApp stop:dummyWindow];
+  // stopCocoaLoop() is invoked from the EventQueue worker thread. Dispatch to the
+  // main queue and post a dummy event so [NSApp run] wakes up and exits immediately.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    @autoreleasepool {
+      [NSApp stop:dummyWindow];
+      NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:0
+                                           context:nil
+                                           subtype:0
+                                             data1:0
+                                             data2:0];
+      [NSApp postEvent:event atStart:YES];
+    }
+  });
 }

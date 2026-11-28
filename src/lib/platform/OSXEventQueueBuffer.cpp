@@ -31,9 +31,14 @@ void OSXEventQueueBuffer::waitForEvent(double timeout)
 {
   std::unique_lock lock(m_mutex);
   if (m_dataQueue.empty()) {
-    auto duration = std::chrono::duration<double>(timeout);
-    LOG_DEBUG2("waiting for event, timeout: %f seconds", timeout);
-    m_cond.wait_for(lock, duration, [this] { return !m_dataQueue.empty(); });
+    if (timeout < 0.0) {
+      LOG_DEBUG2("waiting for event indefinitely");
+      m_cond.wait(lock, [this] { return !m_dataQueue.empty(); });
+    } else {
+      auto duration = std::chrono::duration<double>(timeout);
+      LOG_DEBUG2("waiting for event, timeout: %f seconds", timeout);
+      m_cond.wait_for(lock, duration, [this] { return !m_dataQueue.empty(); });
+    }
   } else {
     LOG_DEBUG2("found events in the queue");
   }
@@ -57,16 +62,14 @@ IEventQueueBuffer::Type OSXEventQueueBuffer::getEvent(Event &event, uint32_t &da
 
 bool OSXEventQueueBuffer::addEvent(uint32_t dataID)
 {
-  // Use GCD to dispatch event addition on the main queue
-  dispatch_async(dispatch_get_main_queue(), ^{
-    std::scoped_lock lock{this->m_mutex};
-    LOG_DEBUG2("adding user event with dataID: %u", dataID);
-    this->m_dataQueue.push(dataID);
-    this->m_cond.notify_one();
-    LOG_DEBUG2("user event added to queue, dataID=%u", dataID);
-  });
-
-  // Always return true since dispatch_async does not fail under normal conditions
+  // Push directly under m_mutex instead of dispatching to dispatch_get_main_queue():
+  // during shutdown after runCocoaApp() exits, the main thread is blocked in
+  // ServerApp::closeServer() -> getEvents()->loop() and no longer pumps GCD main queue.
+  std::scoped_lock lock{m_mutex};
+  LOG_DEBUG2("adding user event with dataID: %u", dataID);
+  m_dataQueue.push(dataID);
+  m_cond.notify_one();
+  LOG_DEBUG2("user event added to queue, dataID=%u", dataID);
   return true;
 }
 
