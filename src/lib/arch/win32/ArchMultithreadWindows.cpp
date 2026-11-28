@@ -389,8 +389,11 @@ void ArchMultithreadWindows::setPriorityOfThread(ArchThread thread, int n)
 void ArchMultithreadWindows::testCancelThread()
 {
   // find current thread
-  std::scoped_lock lock{m_threadMutex};
-  ArchThreadImpl *thread = findNoRef(GetCurrentThreadId());
+  ArchThreadImpl *thread = nullptr;
+  {
+    std::scoped_lock lock{m_threadMutex};
+    thread = findNoRef(GetCurrentThreadId());
+  }
 
   // test cancel on thread
   testCancelThreadImpl(thread);
@@ -485,13 +488,21 @@ void ArchMultithreadWindows::setSignalHandler(ThreadSignal signal, SignalFunc fu
 void ArchMultithreadWindows::raiseSignal(ThreadSignal signal)
 {
   using enum IArchMultithread::ThreadSignal;
-  std::scoped_lock lock{m_threadMutex};
-  const auto index = static_cast<int>(signal);
-  if (m_signalFunc[index] != nullptr) {
-    m_signalFunc[index](signal, m_signalUserData[index]);
-    ARCH->unblockPollSocket(m_mainThread);
+  SignalFunc func = nullptr;
+  void *userData = nullptr;
+  ArchThreadImpl *mainThread = nullptr;
+  {
+    std::scoped_lock lock{m_threadMutex};
+    const auto index = static_cast<int>(signal);
+    func = m_signalFunc[index];
+    userData = m_signalUserData[index];
+    mainThread = m_mainThread;
+  }
+  if (func != nullptr) {
+    func(signal, userData);
+    ARCH->unblockPollSocket(mainThread);
   } else if (signal == Interrupt || signal == Terminate) {
-    ARCH->cancelThread(m_mainThread);
+    ARCH->cancelThread(mainThread);
   }
 }
 

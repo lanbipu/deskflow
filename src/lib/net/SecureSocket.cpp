@@ -470,8 +470,10 @@ int SecureSocket::secureConnect(int socket)
   }
 
   if (!loadCertificate(Settings::value(Settings::Security::Certificate).toString())) {
-    LOG_ERR("could not load client certificates");
-    disconnect();
+    if (!isFatal()) {
+      LOG_ERR("could not load client certificates");
+      disconnect();
+    }
     return -1;
   }
 
