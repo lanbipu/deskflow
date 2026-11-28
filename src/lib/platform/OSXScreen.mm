@@ -32,11 +32,16 @@
 #include "platform/OSXScreenSaver.h"
 
 #include <AppKit/NSEvent.h>
+#include <AppKit/NSScreen.h>
 #include <AvailabilityMacros.h>
 #include <IOKit/hidsystem/event_status_driver.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <math.h>
+#include <string_view>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -686,7 +691,12 @@ void OSXScreen::enable()
   if (m_eventTapPort) {
     m_eventTapRLSR = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, m_eventTapPort, 0);
     if (m_eventTapRLSR) {
-      CFRunLoopAddSource(CFRunLoopGetCurrent(), m_eventTapRLSR, kCFRunLoopDefaultMode);
+      // Always attach to the main run loop (driven by runCocoaApp), because enable()
+      // may be invoked from the EventQueue worker thread on sleep/wake resume.
+      CFRunLoopRef mainRunLoop = CFRunLoopGetMain();
+      CFRunLoopAddSource(mainRunLoop, m_eventTapRLSR, kCFRunLoopDefaultMode);
+      CGEventTapEnable(m_eventTapPort, true);
+      CFRunLoopWakeUp(mainRunLoop);
     } else {
       LOG_ERR("failed to create a CFRunLoopSourceRef for the quartz event tap");
     }
@@ -702,15 +712,20 @@ void OSXScreen::disable()
   // FIXME -- stop watching jump zones, stop capturing input
 
   if (m_eventTapRLSR) {
-    CFRunLoopRemoveSource(CFRunLoopGetCurrent(), m_eventTapRLSR, kCFRunLoopDefaultMode);
+    CFRunLoopRef mainRunLoop = CFRunLoopGetMain();
+    CFRunLoopRemoveSource(mainRunLoop, m_eventTapRLSR, kCFRunLoopDefaultMode);
+    CFRunLoopSourceInvalidate(m_eventTapRLSR);
+    CFRunLoopWakeUp(mainRunLoop);
     CFRelease(m_eventTapRLSR);
     m_eventTapRLSR = nullptr;
   }
 
   if (m_eventTapPort) {
-    CGEventTapEnable(m_eventTapPort, false);
-    CFRelease(m_eventTapPort);
+    CFMachPortRef tapPort = m_eventTapPort;
     m_eventTapPort = nullptr;
+    CGEventTapEnable(tapPort, false);
+    CFMachPortInvalidate(tapPort);
+    CFRelease(tapPort);
   }
   // FIXME -- allow system to enter power saving mode
 
@@ -1264,6 +1279,156 @@ bool OSXScreen::updateScreenShape(const CGDirectDisplayID, const CGDisplayChange
   return updateScreenShape();
 }
 
+namespace {
+
+std::string toLowerTrimmed(std::string_view sv)
+{
+  size_t start = 0;
+  while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) {
+    ++start;
+  }
+  size_t end = sv.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
+    --end;
+  }
+  std::string out;
+  out.reserve(end - start);
+  for (size_t i = start; i < end; ++i) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
+  }
+  return out;
+}
+
+bool isEnvTruthy(const char *envName)
+{
+  const char *val = std::getenv(envName);
+  if (!val || !*val) {
+    return false;
+  }
+  const std::string lower = toLowerTrimmed(val);
+  return lower == "1" || lower == "true" || lower == "yes" || lower == "on";
+}
+
+std::vector<std::string> parseIgnoreDisplayTokens(const char *envVal)
+{
+  std::vector<std::string> tokens;
+  if (!envVal || !*envVal) {
+    return tokens;
+  }
+  std::string_view sv(envVal);
+  size_t pos = 0;
+  while (pos <= sv.size()) {
+    size_t comma = sv.find(',', pos);
+    std::string_view part = (comma == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, comma - pos);
+    std::string token = toLowerTrimmed(part);
+    if (!token.empty()) {
+      tokens.push_back(std::move(token));
+    }
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    pos = comma + 1;
+  }
+  return tokens;
+}
+
+bool isAllDigits(const std::string &s)
+{
+  return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+
+std::string getDisplayLocalizedNameLower(CGDirectDisplayID displayID)
+{
+  std::string result;
+  @autoreleasepool {
+    for (NSScreen *screen in [NSScreen screens]) {
+      NSNumber *num = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+      if (num != nil && static_cast<CGDirectDisplayID>([num unsignedIntValue]) == displayID) {
+        NSString *name = [screen localizedName];
+        if (name != nil) {
+          const char *utf8 = [name UTF8String];
+          if (utf8 != nullptr) {
+            result = toLowerTrimmed(utf8);
+          }
+        }
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+bool shouldIgnoreDisplay(
+    CGDirectDisplayID displayID, CGDirectDisplayID mainDisplayID, const CGRect &bounds, const CGRect &mainBounds,
+    bool mainDisplayOnly, const std::vector<std::string> &ignoreTokens
+)
+{
+  // Never exclude the main display so Deskflow always has a valid primary desktop rect.
+  if (displayID == mainDisplayID) {
+    return false;
+  }
+  if (mainDisplayOnly) {
+    return true;
+  }
+  if (ignoreTokens.empty()) {
+    return false;
+  }
+
+  std::string displayNameLower;
+  bool fetchedName = false;
+
+  for (const auto &token : ignoreTokens) {
+    if (token == "secondary" || token == "non-main") {
+      return true;
+    }
+    if (token == "left") {
+      if (CGRectGetMaxX(bounds) <= CGRectGetMinX(mainBounds) + 1.0) {
+        return true;
+      }
+      continue;
+    }
+    if (token == "right") {
+      if (CGRectGetMinX(bounds) >= CGRectGetMaxX(mainBounds) - 1.0) {
+        return true;
+      }
+      continue;
+    }
+    if (token == "top") {
+      if (CGRectGetMaxY(bounds) <= CGRectGetMinY(mainBounds) + 1.0) {
+        return true;
+      }
+      continue;
+    }
+    if (token == "bottom") {
+      if (CGRectGetMinY(bounds) >= CGRectGetMaxY(mainBounds) - 1.0) {
+        return true;
+      }
+      continue;
+    }
+    if (isAllDigits(token)) {
+      try {
+        if (static_cast<CGDirectDisplayID>(std::stoul(token)) == displayID) {
+          return true;
+        }
+      } catch (...) {
+      }
+      continue;
+    }
+
+    if (!fetchedName) {
+      displayNameLower = getDisplayLocalizedNameLower(displayID);
+      fetchedName = true;
+    }
+    if (!displayNameLower.empty() && displayNameLower.find(token) != std::string::npos) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+} // namespace
+
 bool OSXScreen::updateScreenShape()
 {
   // get info for each display
@@ -1287,11 +1452,33 @@ bool OSXScreen::updateScreenShape()
     return false;
   }
 
-  // get smallest rect enclosing all display rects
-  CGRect totalBounds = CGRectZero;
+  const CGDirectDisplayID main = CGMainDisplayID();
+  const CGRect mainBounds = CGDisplayBounds(main);
+  const bool mainDisplayOnly = isEnvTruthy("DESKFLOW_OSX_MAIN_DISPLAY_ONLY");
+  const char *ignoreEnv = std::getenv("DESKFLOW_OSX_IGNORE_DISPLAYS");
+  const auto ignoreTokens = parseIgnoreDisplayTokens(ignoreEnv);
+  const bool filteringEnabled = mainDisplayOnly || !ignoreTokens.empty();
+
+  // get smallest rect enclosing all non-ignored display rects
+  CGRect totalBounds = CGRectNull;
+  CGDisplayCount includedCount = 0;
   for (CGDisplayCount i = 0; i < displayCount; ++i) {
-    CGRect bounds = CGDisplayBounds(displays[i]);
-    totalBounds = CGRectUnion(totalBounds, bounds);
+    const CGDirectDisplayID id = displays[i];
+    const CGRect bounds = CGDisplayBounds(id);
+    if (shouldIgnoreDisplay(id, main, bounds, mainBounds, mainDisplayOnly, ignoreTokens)) {
+      LOG_NOTE(
+          "ignoring macOS display id=%u bounds=(%.0f,%.0f %.0fx%.0f)", id, bounds.origin.x, bounds.origin.y,
+          bounds.size.width, bounds.size.height
+      );
+      continue;
+    }
+    totalBounds = CGRectIsNull(totalBounds) ? bounds : CGRectUnion(totalBounds, bounds);
+    ++includedCount;
+  }
+
+  if (CGRectIsNull(totalBounds)) {
+    totalBounds = mainBounds;
+    includedCount = 1;
   }
 
   // get shape of default screen
@@ -1301,18 +1488,24 @@ bool OSXScreen::updateScreenShape()
   m_h = (int32_t)totalBounds.size.height;
 
   // get center of default screen
-  CGDirectDisplayID main = CGMainDisplayID();
-  const CGRect rect = CGDisplayBounds(main);
-  m_xCenter = (rect.origin.x + rect.size.width) / 2;
-  m_yCenter = (rect.origin.y + rect.size.height) / 2;
+  m_displayID = main;
+  m_xCenter = (int32_t)(mainBounds.origin.x + mainBounds.size.width / 2);
+  m_yCenter = (int32_t)(mainBounds.origin.y + mainBounds.size.height / 2);
 
   delete[] displays;
   // We want to notify the peer screen whether we are primary screen or not
   sendEvent(EventTypes::ScreenShapeChanged);
 
+  if (filteringEnabled) {
+    LOG_NOTE(
+        "screen shape (filtered): origin=%d,%d size=%dx%d (%u of %u displays; mainOnly=%s ignore=\"%s\")", m_x, m_y,
+        m_w, m_h, includedCount, displayCount, mainDisplayOnly ? "true" : "false", ignoreEnv ? ignoreEnv : ""
+    );
+  }
+
   LOG_DEBUG(
-      "screen shape: center=%d,%d size=%dx%d on %u %s", m_x, m_y, m_w, m_h, displayCount,
-      (displayCount == 1) ? "display" : "displays"
+      "screen shape: center=%d,%d size=%dx%d on %u %s", m_x, m_y, m_w, m_h, includedCount,
+      (includedCount == 1) ? "display" : "displays"
   );
 
   return true;
@@ -1660,8 +1853,10 @@ CGEventRef OSXScreen::handleCGInputEvent(CGEventTapProxy proxy, CGEventType type
     break;
   case kCGEventTapDisabledByTimeout:
     // Re-enable our event-tap
-    CGEventTapEnable(screen->m_eventTapPort, true);
-    LOG_INFO("quartz event tap was disabled by timeout, re-enabling");
+    if (screen->m_eventTapPort) {
+      CGEventTapEnable(screen->m_eventTapPort, true);
+      LOG_INFO("quartz event tap was disabled by timeout, re-enabling");
+    }
     break;
   case kCGEventTapDisabledByUserInput:
     LOG_ERR("quartz event tap was disabled by user input");

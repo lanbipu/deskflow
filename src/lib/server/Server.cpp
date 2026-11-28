@@ -24,10 +24,8 @@
 #include "server/ClientProxyUnknown.h"
 #include "server/PrimaryClient.h"
 
-#ifdef _WIN32
 #include <algorithm>
 #include <array>
-#endif
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -1626,6 +1624,9 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
   int32_t aw;
   int32_t ah;
   m_active->getShape(ax, ay, aw, ah);
+  if (aw <= 0 || ah <= 0) {
+    return false;
+  }
   int32_t zoneSize = getJumpZoneSize(m_active);
 
   // clamp position to screen
@@ -1645,11 +1646,17 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
   // see if we should change screens
   // when the cursor is in a corner, there may be a screen either
   // horizontally or vertically.  check both directions.
+  // Clamp coordinates into [ax, ax+aw-1] x [ay, ay+ah-1] before computing jump
+  // coordinates so that if the OS cursor crossed onto an ignored physical
+  // display outside Deskflow's reported screen shape, it still enters the
+  // neighbor cleanly at its edge and maps the perpendicular axis into [0, 1).
   using enum Direction;
   auto dirh = NoDirection;
   auto dirv = NoDirection;
-  int32_t xh = x;
-  int32_t yv = y;
+  const int32_t xClamped = std::clamp(x, ax, ax + aw - 1);
+  const int32_t yClamped = std::clamp(y, ay, ay + ah - 1);
+  int32_t xh = xClamped;
+  int32_t yv = yClamped;
   if (x < ax + zoneSize) {
     xh -= zoneSize;
     dirh = Left;
@@ -1672,8 +1679,8 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
 
   // check both horizontally and vertically
   std::array<Direction, 2> dirs = {dirh, dirv};
-  std::array<int32_t, 2> xs = {xh, x};
-  std::array<int32_t, 2> ys = {y, yv};
+  std::array<int32_t, 2> xs = {xh, xClamped};
+  std::array<int32_t, 2> ys = {yClamped, yv};
   for (int i = 0; i < 2; ++i) {
     Direction dir = dirs.at(i);
     if (dir == NoDirection) {
