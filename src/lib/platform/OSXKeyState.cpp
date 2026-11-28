@@ -293,7 +293,15 @@ KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CG
   }
 
   // get keyboard info
-  AutoTISInputSourceRef currentKeyboardLayout(TISCopyCurrentKeyboardLayoutInputSource(), CFRelease);
+  // Prefer an ASCII-capable keyboard layout so IME-backed layouts (e.g.
+  // com.apple.keylayout.PinyinKeyboard) do not translate physical ASCII keys
+  // (such as Shift+- -> "——" U+2014) into full-width/CJK punctuation that
+  // remote clients cannot map back to physical keys.
+  AutoTISInputSourceRef currentKeyboardLayout(TISCopyCurrentASCIICapableKeyboardLayoutInputSource(), CFRelease);
+  if (!currentKeyboardLayout ||
+      !TISGetInputSourceProperty(currentKeyboardLayout.get(), kTISPropertyUnicodeKeyLayoutData)) {
+    currentKeyboardLayout.reset(TISCopyCurrentKeyboardLayoutInputSource());
+  }
 
   if (!currentKeyboardLayout) {
     return kKeyNone;
@@ -326,7 +334,7 @@ KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CG
 
   // translate via uchr resource
   CFDataRef ref = (CFDataRef)TISGetInputSourceProperty(currentKeyboardLayout.get(), kTISPropertyUnicodeKeyLayoutData);
-  const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(ref);
+  const UCKeyboardLayout *layout = (ref != nullptr) ? (const UCKeyboardLayout *)CFDataGetBytePtr(ref) : nullptr;
   const bool layoutValid = (layout != nullptr);
 
   if (layoutValid) {
