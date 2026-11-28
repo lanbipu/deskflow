@@ -220,7 +220,7 @@ int SecureSocket::secureRead(void *buffer, int size, int &read)
 {
   std::scoped_lock ssl_lock{ssl_mutex_};
 
-  if (m_ssl->m_ssl != nullptr) {
+  if (m_ssl && m_ssl->m_ssl != nullptr) {
     LOG_DEBUG2("reading secure socket");
     read = SSL_read(m_ssl->m_ssl, buffer, size);
 
@@ -247,7 +247,7 @@ int SecureSocket::secureWrite(const void *buffer, int size, int &wrote)
 {
   std::scoped_lock ssl_lock{ssl_mutex_};
 
-  if (m_ssl->m_ssl != nullptr) {
+  if (m_ssl && m_ssl->m_ssl != nullptr) {
     LOG_DEBUG2("writing secure socket: %p", this);
 
     wrote = SSL_write(m_ssl->m_ssl, buffer, size);
@@ -288,6 +288,10 @@ void SecureSocket::initSsl(bool server)
 bool SecureSocket::loadCertificate(const QString &filename)
 {
   std::scoped_lock ssl_lock{ssl_mutex_};
+
+  if (isFatal() || !m_ssl || !m_ssl->m_context) {
+    return false;
+  }
 
   if (filename.isEmpty()) {
     SslLogger::logError("tls certificate is not specified");
@@ -375,13 +379,18 @@ void SecureSocket::createSSL()
 
 void SecureSocket::freeSSL()
 {
-  std::scoped_lock ssl_lock{ssl_mutex_};
-
   isFatal(true);
-  // take socket from multiplexer ASAP otherwise the race condition
-  // could cause events to get called on a dead object. TCPSocket
-  // will do this, too, but the double-call is harmless
+  // Remove TCP connect handler so a queued DataSocketConnected event cannot
+  // re-register serviceConnect() on this socket while it is closing or destroying.
+  getEvents()->removeHandler(EventTypes::DataSocketConnected, getEventTarget());
+
+  // Remove socket from multiplexer BEFORE locking ssl_mutex_ so lock ordering stays
+  // consistent (SocketMultiplexer job list lock -> TCPSocket m_mutex -> ssl_mutex_),
+  // avoiding AB-BA deadlock with serviceConnect()/serviceAccept()/doRead()/doWrite().
+  // TCPSocket::close() also calls setJob(nullptr), and the double-call is harmless.
   setJob(nullptr);
+
+  std::scoped_lock ssl_lock{ssl_mutex_};
   if (m_ssl) {
     if (m_ssl->m_ssl != nullptr) {
       SSL_set_quiet_shutdown(m_ssl->m_ssl, 1);
@@ -401,6 +410,9 @@ void SecureSocket::freeSSL()
 int SecureSocket::secureAccept(int socket)
 {
   std::scoped_lock ssl_lock{ssl_mutex_};
+  if (isFatal() || !m_ssl || !m_ssl->m_context) {
+    return -1;
+  }
 
   createSSL();
 
@@ -453,6 +465,10 @@ int SecureSocket::secureAccept(int socket)
 
 int SecureSocket::secureConnect(int socket)
 {
+  if (isFatal()) {
+    return -1;
+  }
+
   if (!loadCertificate(Settings::value(Settings::Security::Certificate).toString())) {
     LOG_ERR("could not load client certificates");
     disconnect();
@@ -460,6 +476,9 @@ int SecureSocket::secureConnect(int socket)
   }
 
   std::scoped_lock ssl_lock{ssl_mutex_};
+  if (isFatal() || !m_ssl || !m_ssl->m_context) {
+    return -1;
+  }
 
   createSSL();
 
@@ -710,7 +729,7 @@ ISocketMultiplexerJob *SecureSocket::serviceAccept(ISocketMultiplexerJob *const,
 
 void SecureSocket::handleTCPConnected(const Event &)
 {
-  if (getSocket() == nullptr) {
+  if (getSocket() == nullptr || isFatal()) {
     LOG_DEBUG("disregarding stale connect event");
     return;
   }
