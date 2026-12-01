@@ -92,6 +92,7 @@ void SettingsDialog::initConnections() const
   connect(ui->btnTlsCertPath, &QPushButton::clicked, this, &SettingsDialog::browseCertificatePath);
   connect(ui->btnBrowseLog, &QPushButton::clicked, this, &SettingsDialog::browseLogPath);
   connect(ui->cbLogToFile, &QCheckBox::toggled, this, &SettingsDialog::setLogToFile);
+  connect(ui->cbHideTrayIcon, &QCheckBox::toggled, this, &SettingsDialog::hideTrayIconToggled);
   connect(ui->comboLogLevel, &QComboBox::currentIndexChanged, this, &SettingsDialog::logLevelChanged);
   connect(ui->comboLanguage, &QComboBox::currentTextChanged, this, [](const QString &lang) {
     const auto shortName = I18N::nativeTo639Name(lang);
@@ -165,6 +166,22 @@ void SettingsDialog::updateText()
   ui->comboLogLevel->setItemData(5, tr("Debug entries"), Qt::ToolTipRole);
   ui->comboLogLevel->setItemData(6, tr("More debug output"), Qt::ToolTipRole);
   ui->comboLogLevel->setItemData(7, tr("Verbose debug output"), Qt::ToolTipRole);
+
+  if (deskflow::platform::isMac()) {
+    ui->cbHideTrayIcon->setText(tr("Hide menu bar icon (run in background)"));
+    ui->cbHideTrayIcon->setToolTip(
+        tr("Hide the icon from the menu bar while %1 runs in the background.\n"
+           "Reopen %1 from Applications or Spotlight to show the window.")
+            .arg(kAppName)
+    );
+  } else {
+    ui->cbHideTrayIcon->setText(tr("Hide tray icon (run in background)"));
+    ui->cbHideTrayIcon->setToolTip(
+        tr("Hide the icon from the system tray while %1 runs in the background.\n"
+           "Launch %1 again to show the window.")
+            .arg(kAppName)
+    );
+  }
 }
 
 void SettingsDialog::accept()
@@ -182,6 +199,7 @@ void SettingsDialog::accept()
   Settings::setValue(Settings::Security::KeySize, ui->comboTlsKeyLength->currentText().toInt());
   Settings::setValue(Settings::Security::TlsEnabled, ui->groupSecurity->isChecked());
   Settings::setValue(Settings::Gui::CloseToTray, ui->cbCloseToTray->isChecked());
+  Settings::setValue(Settings::Gui::HideTrayIcon, ui->cbHideTrayIcon->isChecked());
   Settings::setValue(Settings::Gui::SymbolicTrayIcon, ui->rbIconMono->isChecked());
   Settings::setValue(Settings::Security::CheckPeers, ui->cbRequireClientCert->isChecked());
   Settings::setValue(Settings::Core::Language, I18N::nativeTo639Name(ui->comboLanguage->currentText()));
@@ -208,6 +226,7 @@ void SettingsDialog::loadFromConfig()
   ui->cbAutoHide->setChecked(Settings::value(Settings::Gui::Autohide).toBool());
   ui->cbPreventSleep->setChecked(Settings::value(Settings::Core::PreventSleep).toBool());
   ui->cbCloseToTray->setChecked(Settings::value(Settings::Gui::CloseToTray).toBool());
+  ui->cbHideTrayIcon->setChecked(Settings::value(Settings::Gui::HideTrayIcon).toBool());
   ui->cbElevateDaemon->setChecked(Settings::value(Settings::Daemon::Elevate).toBool());
   ui->cbAutoUpdate->setChecked(Settings::value(Settings::Gui::AutoUpdateCheck).toBool());
   ui->cbGuiDebug->setChecked(Settings::value(Settings::Log::GuiDebug).toBool());
@@ -307,6 +326,8 @@ void SettingsDialog::updateControls()
   ui->lineTlsCertPath->setEnabled(writable);
   ui->comboTlsKeyLength->setEnabled(writable);
   ui->cbCloseToTray->setEnabled(writable);
+  ui->cbHideTrayIcon->setEnabled(writable);
+  updateTrayIconControls();
 
   // Portable mode only ever applies to Windows.
   // Daemon options should only be available on Windows when *not* in portable mode.
@@ -328,6 +349,22 @@ void SettingsDialog::updateControls()
   ui->widgetLogFilename->setEnabled(writable && logToFile);
 
   updateTlsControls();
+}
+
+void SettingsDialog::hideTrayIconToggled(bool checked)
+{
+  if (checked && !ui->cbCloseToTray->isChecked()) {
+    ui->cbCloseToTray->setChecked(true);
+  }
+  updateTrayIconControls();
+}
+
+void SettingsDialog::updateTrayIconControls()
+{
+  const bool styleEnabled = Settings::isWritable() && !ui->cbHideTrayIcon->isChecked();
+  ui->lblTrayIconStyle->setEnabled(styleEnabled);
+  ui->rbIconColorful->setEnabled(styleEnabled);
+  ui->rbIconMono->setEnabled(styleEnabled);
 }
 
 void SettingsDialog::updateRequestedKeySize() const

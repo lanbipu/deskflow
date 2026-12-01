@@ -111,21 +111,38 @@ void messageHandler(QtMsgType type, const QMessageLogContext &context, const QSt
 
 void showCloseReminder(QWidget *parent)
 {
-  auto message = QObject::tr(
-                     "<p>%1 will continue to run in the background and can be accessed via the %1 icon in your "
-                     "system notifications area. This setting can be disabled.</p>"
-  )
-                     .arg(kAppName);
+  QString message;
+  if (Settings::value(Settings::Gui::HideTrayIcon).toBool()) {
+#if defined(Q_OS_MACOS)
+    message = QObject::tr(
+                  "<p>%1 will continue to run in the background without a menu bar icon. "
+                  "You can reopen %1 from Applications or Spotlight. This setting can be changed in Preferences.</p>"
+    )
+                  .arg(kAppName);
+#else
+    message = QObject::tr(
+                  "<p>%1 will continue to run in the background without a tray icon. "
+                  "You can reopen %1 by launching it again. This setting can be changed in Preferences.</p>"
+    )
+                  .arg(kAppName);
+#endif
+  } else {
+    message = QObject::tr(
+                  "<p>%1 will continue to run in the background and can be accessed via the %1 icon in your "
+                  "system notifications area. This setting can be disabled.</p>"
+    )
+                  .arg(kAppName);
 
 #if defined(Q_OS_LINUX)
-  message.append(
-      QObject::tr(
-          "<p>On Linux systems using GNOME 3, the notification area might be disabled. "
-          R"(You may need to <a href="%1">enable an extension</a> to see the %2 tray icon.</p>)"
-      )
-          .arg(kUrlGnomeTrayFix, kAppName)
-  );
+    message.append(
+        QObject::tr(
+            "<p>On Linux systems using GNOME 3, the notification area might be disabled. "
+            R"(You may need to <a href="%1">enable an extension</a> to see the %2 tray icon.</p>)"
+        )
+            .arg(kUrlGnomeTrayFix, kAppName)
+    );
 #endif
+  }
 
   QMessageBox::information(parent, kAppName, message);
 }

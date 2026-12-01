@@ -45,6 +45,8 @@ private:
   bool isClientMode() const;
   void updateTlsControls();
   void updateTlsControlsEnabled();
+  void hideTrayIconToggled(bool checked);
+  void updateTrayIconControls();
   void showReadOnlyMessage();
   void updateText();
 

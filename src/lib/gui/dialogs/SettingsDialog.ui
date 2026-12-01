@@ -81,6 +81,13 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="cbHideTrayIcon">
+            <property name="text">
+             <string>Hide tray icon (run in background)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <layout class="QHBoxLayout" name="horizontalLayout_8">
             <item>
              <widget class="QLabel" name="lblTrayIconStyle">

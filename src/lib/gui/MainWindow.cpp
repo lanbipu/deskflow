@@ -78,6 +78,7 @@ MainWindow::MainWindow()
       m_actionClearSettings{new QAction(this)},
       m_actionReportBug{new QAction(this)},
       m_actionMinimize{new QAction(this)},
+      m_actionHideTrayIcon{new QAction(this)},
       m_actionQuit{new QAction(this)},
       m_actionTrayQuit{new QAction(this)},
       m_actionRestore{new QAction(this)},
@@ -98,6 +99,8 @@ MainWindow::MainWindow()
   m_actionAbout->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::HelpAbout));
 
   m_actionMinimize->setIcon(QIcon::fromTheme(QStringLiteral("window-minimize-pip")));
+  m_actionHideTrayIcon->setIcon(QIcon::fromTheme(QStringLiteral("view-close")));
+  m_actionHideTrayIcon->setMenuRole(QAction::NoRole);
   m_actionRestore->setIcon(QIcon::fromTheme(QStringLiteral("window-restore-pip")));
 
   if (!deskflow::platform::isWindows()) {
@@ -164,6 +167,10 @@ MainWindow::MainWindow()
 }
 MainWindow::~MainWindow()
 {
+#ifdef Q_OS_MACOS
+  unregisterOSXReopenHandler();
+#endif
+
   // Stop network monitoring
   if (m_networkMonitor) {
     m_networkMonitor->stopMonitoring();
@@ -281,6 +288,7 @@ void MainWindow::connectSlots()
   connect(m_actionClearSettings, &QAction::triggered, this, &MainWindow::clearSettings);
   connect(m_actionReportBug, &QAction::triggered, this, &MainWindow::openHelpUrl);
   connect(m_actionMinimize, &QAction::triggered, this, &MainWindow::hide);
+  connect(m_actionHideTrayIcon, &QAction::triggered, this, &MainWindow::hideTrayIcon, Qt::QueuedConnection);
 
   connect(m_actionQuit, &QAction::triggered, this, &MainWindow::close);
   connect(m_actionTrayQuit, &QAction::triggered, this, &MainWindow::close);
@@ -328,7 +336,12 @@ void MainWindow::connectSlots()
 
   connect(m_btnUpdate, &QPushButton::clicked, this, &MainWindow::openGetNewVersionUrl);
 
-  connect(m_guiDupeChecker, &QLocalServer::newConnection, this, &MainWindow::showAndActivate);
+  connect(m_guiDupeChecker, &QLocalServer::newConnection, this, [this] {
+    while (auto *socket = m_guiDupeChecker->nextPendingConnection()) {
+      socket->deleteLater();
+    }
+    showAndActivate();
+  });
 
   connect(ui->btnEditName, &QPushButton::clicked, this, &MainWindow::showHostNameEditor);
 
@@ -372,6 +385,11 @@ void MainWindow::settingsChanged(const QString &key)
 {
   if (key == Settings::Log::Level) {
     m_coreProcess.applyLogLevel();
+    return;
+  }
+
+  if (key == Settings::Gui::HideTrayIcon) {
+    updateTrayIconVisibility();
     return;
   }
 
@@ -461,6 +479,10 @@ void MainWindow::clearSettings()
   disconnect(m_guiDupeChecker, nullptr, this, nullptr);
   disconnect(m_trayIcon, nullptr, this, nullptr);
   disconnect(m_logDock->toggleViewAction(), nullptr, this, nullptr);
+
+#ifdef Q_OS_MACOS
+  unregisterOSXReopenHandler();
+#endif
 
   m_coreProcess.stop();
   m_coreProcess.clearSettings();
@@ -668,10 +690,13 @@ void MainWindow::open()
   }
 
   if (Settings::value(Settings::Gui::AutoStartCore).toBool()) {
-    if (ui->rbModeClient->isChecked() && ui->lineHostname->text().isEmpty())
-      return;
-    startCore();
+    if (!ui->rbModeClient->isChecked() || !ui->lineHostname->text().isEmpty())
+      startCore();
   }
+
+#ifdef Q_OS_MACOS
+  registerOSXReopenHandler([this] { showAndActivate(); });
+#endif
 }
 
 void MainWindow::setStatus(const QString &status)
@@ -709,14 +734,30 @@ void MainWindow::setupTrayIcon()
 {
   auto trayMenu = new QMenu(this);
   trayMenu->addActions(
-      {m_actionStartCore, m_actionRestartCore, m_actionStopCore, m_actionMinimize, m_actionRestore, m_actionTrayQuit}
+      {m_actionStartCore, m_actionRestartCore, m_actionStopCore, m_actionMinimize, m_actionRestore,
+       m_actionHideTrayIcon, m_actionTrayQuit}
   );
   trayMenu->insertSeparator(m_actionMinimize);
   trayMenu->insertSeparator(m_actionTrayQuit);
   m_trayIcon->setContextMenu(trayMenu);
 
-  setTrayIcon();
-  m_trayIcon->show();
+  updateTrayIconVisibility();
+}
+
+void MainWindow::hideTrayIcon()
+{
+  Settings::setValue(Settings::Gui::HideTrayIcon, true);
+  updateTrayIconVisibility();
+}
+
+void MainWindow::updateTrayIconVisibility()
+{
+  if (Settings::value(Settings::Gui::HideTrayIcon).toBool()) {
+    m_trayIcon->hide();
+  } else {
+    setTrayIcon();
+    m_trayIcon->show();
+  }
 }
 
 void MainWindow::applyConfig()
@@ -731,7 +772,7 @@ void MainWindow::applyConfig()
     ui->lineHostname->setText(host);
 
   updateLocalFingerprint();
-  setTrayIcon();
+  updateTrayIconVisibility();
 
   if (const auto ip = Settings::value(Settings::Core::Interface).toString(); !ip.isEmpty()) {
     m_serverStartIPs = {ip};
@@ -881,6 +922,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
   // any connected dock view acitons will be triggered
   // disconnect them before accepting the event
   disconnect(m_logDock->toggleViewAction(), &QAction::toggled, nullptr, nullptr);
+
+#ifdef Q_OS_MACOS
+  unregisterOSXReopenHandler();
+#endif
 
   event->accept();
   QApplication::quit();
@@ -1044,7 +1089,8 @@ void MainWindow::changeEvent(QEvent *e)
   if (e->type() == QEvent::PaletteChange) {
     updateIconTheme();
     setWindowIcon(QIcon::fromTheme(kRevFqdnName));
-    setTrayIcon();
+    if (!Settings::value(Settings::Gui::HideTrayIcon).toBool())
+      setTrayIcon();
   } else if (e->type() == QEvent::LanguageChange) {
     ui->retranslateUi(this);
     updateModeControlLabels();
@@ -1065,6 +1111,11 @@ void MainWindow::updateText()
   m_actionClearSettings->setText(tr("Clear settings"));
   m_actionReportBug->setText(tr("Report a Bug"));
   m_actionMinimize->setText(tr("&Minimize to tray"));
+  if (deskflow::platform::isMac()) {
+    m_actionHideTrayIcon->setText(tr("Hide menu bar icon"));
+  } else {
+    m_actionHideTrayIcon->setText(tr("Hide tray icon"));
+  }
   m_actionQuit->setText(tr("&Quit"));
   m_actionTrayQuit->setText(tr("&Quit"));
   //: %1 will be the replaced with the appname
@@ -1131,6 +1182,12 @@ void MainWindow::showAndActivate()
 #ifdef Q_OS_MACOS
   forceAppActive();
 #endif
+  if (auto *modal = QApplication::activeModalWidget()) {
+    modal->showNormal();
+    modal->raise();
+    modal->activateWindow();
+    return;
+  }
   showNormal();
   raise();
   activateWindow();

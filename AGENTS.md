@@ -72,6 +72,18 @@
   - `src/lib/client/Client.cpp`（`cleanupConnecting()`）：补充注销 `DataSocketSecureConnected` 回调。
   - `src/unittests/net/SecureSocketTests.{h,cpp}`、`src/unittests/net/CMakeLists.txt`：新增针对 TLS 握手阻塞期间销毁 `SecureSocket` 的防死锁回归单测。
 
+### 6. 隐藏菜单栏 / 托盘图标（静默后台运行）与 macOS 再次打开唤出窗口
+
+- **背景**：希望在 Deskflow 后台运行时能够隐藏 macOS 顶部菜单栏图标（及其他平台系统托盘图标），同时在窗口与菜单栏图标均隐藏时，仍能通过“应用程序”/聚焦搜索 (Spotlight) 或再次打开应用唤出主窗口。
+- **改动文件**：
+  - `src/lib/common/Settings.h`：新增 `Settings::Gui::HideTrayIcon`（`gui/hideTrayIcon`，默认 `false`），加入 `m_validKeys` 与 `m_defaultFalseValues`。
+  - `src/lib/gui/dialogs/SettingsDialog.{ui,h,cpp}`：在 **偏好设置 → 常规 → 应用** 中新增「隐藏菜单栏图标（在后台运行）」（非 macOS 为「隐藏托盘图标（在后台运行）」）开关；勾选时自动勾选「窗口关闭时让应用在通知区域运行」以保证关闭窗口后继续后台运行，并置灰「托盘图标样式」选项。
+  - `src/lib/gui/MainWindow.{h,cpp}`：新增 `updateTrayIconVisibility()` 与菜单栏/托盘菜单项「隐藏菜单栏图标」（`m_actionHideTrayIcon`，以 `Qt::QueuedConnection` 触发避免 Cocoa `NSMenu` 回调重入）；根据 `gui/hideTrayIcon` 实时隐藏/恢复托盘图标；同时排空 `m_guiDupeChecker` 挂起连接。
+  - `src/lib/gui/OSXHelpers.{h,mm}`：优化 `forceAppActive()`（先切回 `NSApplicationActivationPolicyRegular`、`unhide:` 再激活），并新增 `registerOSXReopenHandler()` / `unregisterOSXReopenHandler()` 监听 `kCoreEventClass`/`kAEReopenApplication`（含 `NSApplicationDidFinishLaunchingNotification` 后重注册），确保在无 Dock 图标且无菜单栏图标的后台状态下通过聚焦搜索/访达/启动台重新打开 Deskflow 时可立即唤出主窗口。
+  - `src/lib/gui/Messages.cpp`：当隐藏图标开启时更新关闭窗口提醒文案，告知用户如何重新唤出窗口。
+  - `translations/deskflow_*.ts`：更新翻译词条并补全 `translations/deskflow_zh_CN.ts` 中文翻译。
+  - `src/unittests/gui/SettingsDialogTests.{h,cpp}`、`src/unittests/gui/CMakeLists.txt`：新增设置弹窗开关联动与持久化单测。
+
 ---
 
 ## macOS 本地构建、测试与部署说明

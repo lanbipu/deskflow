@@ -493,6 +493,14 @@ A bound IP is now invalid, you may need to restart the server.</source>
         <translation>最小化到托盘(&amp;M)</translation>
     </message>
     <message>
+        <source>Hide menu bar icon</source>
+        <translation>隐藏菜单栏图标</translation>
+    </message>
+    <message>
+        <source>Hide tray icon</source>
+        <translation>隐藏托盘图标</translation>
+    </message>
+    <message>
         <source>&amp;Quit</source>
         <translation>退出(&amp;Q)</translation>
     </message>
@@ -640,6 +648,14 @@ Valid names:
         <translation>&lt;p&gt;请 &lt;a href=&quot;%1&quot;&gt;报告 Bug&lt;/a&gt; 并复制/粘贴以下错误：&lt;/p&gt;&lt;pre&gt;v%2
 %3
 %4&lt;/pre&gt;</translation>
+    </message>
+    <message>
+        <source>&lt;p&gt;%1 will continue to run in the background without a menu bar icon. You can reopen %1 from Applications or Spotlight. This setting can be changed in Preferences.&lt;/p&gt;</source>
+        <translation>&lt;p&gt;%1 将继续在后台运行，且不显示菜单栏图标。您可以从“应用程序”或“聚焦搜索”重新打开 %1。此设置可在偏好设置中更改。&lt;/p&gt;</translation>
+    </message>
+    <message>
+        <source>&lt;p&gt;%1 will continue to run in the background without a tray icon. You can reopen %1 by launching it again. This setting can be changed in Preferences.&lt;/p&gt;</source>
+        <translation>&lt;p&gt;%1 将继续在后台运行，且不显示托盘图标。再次启动 %1 即可重新打开窗口。此设置可在偏好设置中更改。&lt;/p&gt;</translation>
     </message>
     <message>
         <source>&lt;p&gt;On Linux systems using GNOME 3, the notification area might be disabled. You may need to &lt;a href=&quot;%1&quot;&gt;enable an extension&lt;/a&gt; to see the %2 tray icon.&lt;/p&gt;</source>
@@ -1345,6 +1361,22 @@ Enabling this setting will disable the server config GUI.</source>
         <translation>详细调试输出</translation>
     </message>
     <message>
+        <source>Hide menu bar icon (run in background)</source>
+        <translation>隐藏菜单栏图标（在后台运行）</translation>
+    </message>
+    <message>
+        <source>Hide the icon from the menu bar while %1 runs in the background.
+Reopen %1 from Applications or Spotlight to show the window.</source>
+        <translation>在 %1 后台运行时隐藏菜单栏图标。
+可通过“应用程序”或“聚焦搜索”重新打开 %1 以显示窗口。</translation>
+    </message>
+    <message>
+        <source>Hide the icon from the system tray while %1 runs in the background.
+Launch %1 again to show the window.</source>
+        <translation>在 %1 后台运行时隐藏系统托盘图标。
+再次打开 %1 即可显示窗口。</translation>
+    </message>
+    <message>
         <source>Enable wl-clipboard support</source>
         <translation>启用 wl-clipboard 支持</translation>
     </message>
@@ -1359,6 +1391,10 @@ Enabling this setting will disable the server config GUI.</source>
     <message>
         <source>Include version in the window title</source>
         <translation type="unfinished">在窗口标题中包含版本信息</translation>
+    </message>
+    <message>
+        <source>Hide tray icon (run in background)</source>
+        <translation>隐藏托盘图标（在后台运行）</translation>
     </message>
 </context>
 <context>

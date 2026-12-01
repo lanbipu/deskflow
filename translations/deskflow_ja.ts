@@ -493,6 +493,14 @@ A bound IP is now invalid, you may need to restart the server.</source>
         <translation>トレイに最小化(&amp;M)</translation>
     </message>
     <message>
+        <source>Hide menu bar icon</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide tray icon</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>&amp;Quit</source>
         <translation>終了(&amp;Q)</translation>
     </message>
@@ -640,6 +648,14 @@ Valid names:
         <translation>&lt;p&gt;&lt;a href=&quot;%1&quot;&gt;バグレポート&lt;/a&gt;して以下のエラーをコピー＆ペーストしてください:&lt;/p&gt;&lt;pre&gt;v%2
 %3
 %4&lt;/pre&gt;</translation>
+    </message>
+    <message>
+        <source>&lt;p&gt;%1 will continue to run in the background without a menu bar icon. You can reopen %1 from Applications or Spotlight. This setting can be changed in Preferences.&lt;/p&gt;</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&lt;p&gt;%1 will continue to run in the background without a tray icon. You can reopen %1 by launching it again. This setting can be changed in Preferences.&lt;/p&gt;</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>&lt;p&gt;On Linux systems using GNOME 3, the notification area might be disabled. You may need to &lt;a href=&quot;%1&quot;&gt;enable an extension&lt;/a&gt; to see the %2 tray icon.&lt;/p&gt;</source>
@@ -1345,6 +1361,20 @@ Enabling this setting will disable the server config GUI.</source>
         <translation>詳細なデバッグ出力</translation>
     </message>
     <message>
+        <source>Hide menu bar icon (run in background)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide the icon from the menu bar while %1 runs in the background.
+Reopen %1 from Applications or Spotlight to show the window.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide the icon from the system tray while %1 runs in the background.
+Launch %1 again to show the window.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Enable wl-clipboard support</source>
         <translation>wl-clipboard によるクリップボード対応を有効にする</translation>
     </message>
@@ -1359,6 +1389,10 @@ Enabling this setting will disable the server config GUI.</source>
     <message>
         <source>Include version in the window title</source>
         <translation type="unfinished">ウィンドウタイトルにバージョン情報を含める</translation>
+    </message>
+    <message>
+        <source>Hide tray icon (run in background)</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>

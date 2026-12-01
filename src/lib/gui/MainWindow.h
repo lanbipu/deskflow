@@ -131,6 +131,8 @@ private:
 
   void createMenuBar();
   void setupTrayIcon();
+  void hideTrayIcon();
+  void updateTrayIconVisibility();
   void applyConfig();
   void setTrayIcon();
   void setStatus(const QString &status);
@@ -218,6 +220,7 @@ private:
   QAction *m_actionClearSettings = nullptr;
   QAction *m_actionReportBug = nullptr;
   QAction *m_actionMinimize = nullptr;
+  QAction *m_actionHideTrayIcon = nullptr;
   QAction *m_actionQuit = nullptr;
   QAction *m_actionTrayQuit = nullptr;
   QAction *m_actionRestore = nullptr;

@@ -6,6 +6,7 @@
 
 #import "OSXHelpers.h"
 
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreData/CoreData.h>
 #import <Foundation/Foundation.h>
@@ -98,8 +99,10 @@ bool isOSXInterfaceStyleDark()
 
 void forceAppActive()
 {
-  [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
-  [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyRegular];
+  NSApplication *app = [NSApplication sharedApplication];
+  [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [app unhide:nil];
+  [app activateIgnoringOtherApps:YES];
 }
 
 void macOSNativeHide()
@@ -107,3 +110,79 @@ void macOSNativeHide()
   [NSApp hide:nil];
   [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
+
+@interface DeskflowOSXReopenHandler : NSObject
+@property (nonatomic, assign) std::function<void()> *callback;
+- (void)installAppleEventHandler;
+- (void)handleReopenEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
+- (void)handleDidFinishLaunching:(NSNotification *)notification;
+@end
+
+@implementation DeskflowOSXReopenHandler
+
+- (void)installAppleEventHandler
+{
+  [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self
+                                                     andSelector:@selector(handleReopenEvent:withReplyEvent:)
+                                                   forEventClass:kCoreEventClass
+                                                      andEventID:kAEReopenApplication];
+}
+
+- (void)handleReopenEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)replyEvent
+{
+  Q_UNUSED(event)
+  Q_UNUSED(replyEvent)
+  if (self.callback && *self.callback) {
+    auto callbackCopy = *self.callback;
+    callbackCopy();
+  }
+}
+
+- (void)handleDidFinishLaunching:(NSNotification *)notification
+{
+  Q_UNUSED(notification)
+  [self installAppleEventHandler];
+}
+
+- (void)dealloc
+{
+  delete self.callback;
+  self.callback = nullptr;
+  [super dealloc];
+}
+
+@end
+
+namespace {
+DeskflowOSXReopenHandler *s_reopenHandler = nil;
+}
+
+void registerOSXReopenHandler(std::function<void()> callback)
+{
+  unregisterOSXReopenHandler();
+
+  s_reopenHandler = [[DeskflowOSXReopenHandler alloc] init];
+  s_reopenHandler.callback = new std::function<void()>(std::move(callback));
+  [s_reopenHandler installAppleEventHandler];
+  [[NSNotificationCenter defaultCenter] addObserver:s_reopenHandler
+                                           selector:@selector(handleDidFinishLaunching:)
+                                               name:NSApplicationDidFinishLaunchingNotification
+                                             object:nil];
+}
+
+void unregisterOSXReopenHandler()
+{
+  if (!s_reopenHandler) {
+    return;
+  }
+
+  [[NSNotificationCenter defaultCenter] removeObserver:s_reopenHandler];
+  [[NSAppleEventManager sharedAppleEventManager] removeEventHandlerForEventClass:kCoreEventClass
+                                                                      andEventID:kAEReopenApplication];
+  delete s_reopenHandler.callback;
+  s_reopenHandler.callback = nullptr;
+  [s_reopenHandler release];
+  s_reopenHandler = nil;
+}
+
+#pragma clang diagnostic pop
