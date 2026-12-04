@@ -846,6 +846,105 @@ void OSXKeyState::handleModifierKeys(void *target, KeyModifierMask oldMask, KeyM
   }
 }
 
+void OSXKeyState::handleModifierKeys(
+    void *target, KeyModifierMask oldMask, KeyModifierMask newMask, uint32_t virtualKey, CGEventFlags macMask
+)
+{
+  struct ModifierPair
+  {
+    KeyModifierMask mask;
+    CGEventFlags leftDeviceMask;
+    CGEventFlags rightDeviceMask;
+    uint32_t leftVK;
+    uint32_t rightVK;
+    KeyID leftID;
+    KeyID rightID;
+  };
+
+  static const ModifierPair s_modifierPairs[] = {
+      {KeyModifierShift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, kVK_Shift, kVK_RightShift, kKeyShift_L,
+       kKeyShift_R},
+      {KeyModifierControl, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, kVK_Control, kVK_RightControl, kKeyControl_L,
+       kKeyControl_R},
+      {KeyModifierAlt, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, kVK_Option, kVK_RightOption, kKeyAlt_L, kKeyAlt_R},
+      {KeyModifierSuper, NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK, kVK_Command, kVK_RightCommand, kKeySuper_L,
+       kKeySuper_R},
+  };
+
+  for (const auto &pair : s_modifierPairs) {
+    const bool modDown = (newMask & pair.mask) != 0;
+    const bool wasLeftDown = isKeyDown(mapVirtualKeyToKeyButton(pair.leftVK));
+    const bool wasRightDown = isKeyDown(mapVirtualKeyToKeyButton(pair.rightVK));
+
+    bool leftDown = false;
+    bool rightDown = false;
+    if (modDown) {
+      leftDown = (macMask & pair.leftDeviceMask) != 0;
+      rightDown = (macMask & pair.rightDeviceMask) != 0;
+      if (!leftDown && !rightDown) {
+        // Fallback for synthetic CGEventFlagsChanged events without device-side bits.
+        if (virtualKey == pair.rightVK) {
+          if (wasRightDown && wasLeftDown) {
+            leftDown = true;
+            rightDown = false;
+          } else {
+            leftDown = wasLeftDown;
+            rightDown = true;
+          }
+        } else if (virtualKey == pair.leftVK) {
+          if (wasLeftDown && wasRightDown) {
+            leftDown = false;
+            rightDown = true;
+          } else {
+            leftDown = true;
+            rightDown = wasRightDown;
+          }
+        } else {
+          leftDown = wasLeftDown;
+          rightDown = wasRightDown;
+          if (!leftDown && !rightDown) {
+            leftDown = true;
+          }
+        }
+      }
+    }
+
+    bool emitted = false;
+    if (leftDown != wasLeftDown) {
+      handleModifierKey(target, pair.leftVK, pair.leftID, leftDown, newMask);
+      emitted = true;
+    }
+    if (rightDown != wasRightDown) {
+      handleModifierKey(target, pair.rightVK, pair.rightID, rightDown, newMask);
+      emitted = true;
+    }
+
+    // Keep m_mask in sync if it diverged from tracked button state (e.g. after updateKeyState()).
+    if (!emitted && modDown != ((oldMask & pair.mask) != 0)) {
+      if (modDown) {
+        if (rightDown && !leftDown) {
+          handleModifierKey(target, pair.rightVK, pair.rightID, true, newMask);
+        } else {
+          handleModifierKey(target, pair.leftVK, pair.leftID, true, newMask);
+        }
+      } else if (virtualKey == pair.rightVK) {
+        handleModifierKey(target, pair.rightVK, pair.rightID, false, newMask);
+      } else {
+        handleModifierKey(target, pair.leftVK, pair.leftID, false, newMask);
+      }
+    }
+  }
+
+  // Handle locking modifiers as before.
+  const KeyModifierMask changed = (oldMask ^ newMask);
+  if ((changed & KeyModifierCapsLock) != 0) {
+    handleModifierKey(target, s_capsLockVK, kKeyCapsLock, (newMask & KeyModifierCapsLock) != 0, newMask);
+  }
+  if ((changed & KeyModifierNumLock) != 0) {
+    handleModifierKey(target, s_numLockVK, kKeyNumLock, (newMask & KeyModifierNumLock) != 0, newMask);
+  }
+}
+
 void OSXKeyState::handleModifierKey(void *target, uint32_t virtualKey, KeyID id, bool down, KeyModifierMask newMask)
 {
   KeyButton button = mapVirtualKeyToKeyButton(virtualKey);

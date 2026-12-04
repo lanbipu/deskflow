@@ -84,6 +84,15 @@
   - `translations/deskflow_*.ts`：更新翻译词条并补全 `translations/deskflow_zh_CN.ts` 中文翻译。
   - `src/unittests/gui/SettingsDialogTests.{h,cpp}`、`src/unittests/gui/CMakeLists.txt`：新增设置弹窗开关联动与持久化单测。
 
+### 7. macOS 服务端区分左右修饰键（Right Command / Right Option / Right Shift / Right Control）
+
+- **背景**：原版 `OSXKeyState::handleModifierKeys()` 仅依赖设备无关掩码，将左右 Command/Option/Shift/Control 全部硬编码发送为左侧键（如左右 Command 均发 `kKeySuper_L`），导致配置 `lanPC` 修饰键映射（`super = alt`、`alt = super`）后，右侧 Command 只能映射为 Windows 左 Alt（`VK_LMENU`）而无法触发右 Alt（`VK_RMENU`），且同时按住左右修饰键再松开其一时状态跟踪不准确。
+- **改动文件**：
+  - `src/lib/platform/OSXKeyState.{h,cpp}`：新增 `handleModifierKeys(target, oldMask, newMask, virtualKey, macMask)` 重载，依据 `CGEventFlags` 的设备左右位（`NX_DEVICEL*` / `NX_DEVICER*`，无设备位时回退到 `virtualKey`）分别以独立 `KeyButton` 与 `kKey*_L`/`kKey*_R` 发送左右 Shift/Control/Option/Command 按下与松开事件。
+  - `src/lib/platform/OSXScreen.mm`（`onKey()`）：在 `kCGEventFlagsChanged` 分支透传 `virtualKey` 与 `macMask`。
+  - `src/unittests/platform/OSXKeyStateTests.{h,cpp}`：新增 `handleModifierKeys_leftAndRightSides()` 单测，覆盖右侧 Command/Option/Shift/Control、左右同时按下再交替释放、无设备位合成事件回退以及 `m_mask` 失步恢复。
+- **本机配套配置**：`~/Library/Deskflow/Deskflow.conf` 与 `~/Library/Deskflow/deskflow-server.conf` 中 `lanPC` 已配置 `super = alt`、`alt = super`，使空格左右 `Alt / Command` 键分别映射为 Windows 左 Alt 与右 Alt，左侧 `Start / Option` 映射为 Windows 键。
+
 ---
 
 ## macOS 本地构建、测试与部署说明
@@ -97,7 +106,7 @@
 3. **打包与更新 `/Applications/Deskflow.app` 注意事项**：
    - 执行 `rm -rf build/install_stage && cmake --install build --prefix build/install_stage` 会触发 `macdeployqt`。
    - **已知坑点**：本机 `macdeployqt` 无法自动解析 `QtSvg.framework` / `libqsvg.dylib`，且不会自动改写 `deskflow-core` 对 `/opt/homebrew/opt/qtbase/lib/Qt{Core,Network}.framework` 的链接路径。
-   - 因此部署时应**原地更新** `/Applications/Deskflow.app/Contents/MacOS/{Deskflow,deskflow-core}`（保留现有 `Contents/Frameworks/QtSvg.framework` 与 `Contents/PlugIns/imageformats/libqsvg.dylib`），并用 `install_name_tool` 将 `deskflow-core` 的 `QtCore` / `QtNetwork` 改为 `@loader_path/../Frameworks/...`：
+   - 因此部署时应**先 `rm -f` 再复制**（避免 Apple Silicon 复用旧 vnode 导致内核 `cs_blob` 签名缓存失效）原地更新 `/Applications/Deskflow.app/Contents/MacOS/{Deskflow,deskflow-core}`（保留现有 `Contents/Frameworks/QtSvg.framework` 与 `Contents/PlugIns/imageformats/libqsvg.dylib`），并用 `install_name_tool` 将 `deskflow-core` 的 `QtCore` / `QtNetwork` 改为 `@loader_path/../Frameworks/...`：
      ```bash
      install_name_tool \
        -change /opt/homebrew/opt/qtbase/lib/QtNetwork.framework/Versions/A/QtNetwork @loader_path/../Frameworks/QtNetwork.framework/Versions/A/QtNetwork \

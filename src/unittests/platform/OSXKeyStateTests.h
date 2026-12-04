@@ -17,6 +17,7 @@ private Q_SLOTS:
   void initTestCase();
   // Test are run in order top to bottom
   void mapModifiersFromOSX_OSXMask();
+  void handleModifierKeys_leftAndRightSides();
   void fakePollShift();
   void fakePollChar();
   void fakePollCharWithModifier();

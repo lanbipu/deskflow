@@ -55,6 +55,202 @@ void OSXKeyStateTests::mapModifiersFromOSX_OSXMask()
   QCOMPARE(outMask, KeyModifierNumLock);
 }
 
+void OSXKeyStateTests::handleModifierKeys_leftAndRightSides()
+{
+  class RecordingEventQueue : public EventQueue
+  {
+  public:
+    struct RecordedKeyEvent
+    {
+      EventTypes type;
+      KeyID key;
+      KeyModifierMask mask;
+      KeyButton button;
+    };
+
+    void addEvent(Event &&event) override
+    {
+      if (event.getType() == EventTypes::KeyStateKeyDown || event.getType() == EventTypes::KeyStateKeyUp) {
+        auto *info = static_cast<IKeyState::KeyInfo *>(event.getData());
+        m_keyEvents.push_back({event.getType(), info->m_key, info->m_mask, info->m_button});
+      }
+      Event::deleteData(event);
+    }
+
+    std::vector<RecordedKeyEvent> m_keyEvents;
+  };
+
+  deskflow::KeyMap keyMap;
+  RecordingEventQueue eventQueue;
+  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
+  void *target = &keyState;
+
+  size_t nextIndex = 0;
+  auto popKeyEvent = [&](EventTypes &type, KeyID &key, KeyModifierMask &mask, KeyButton &button) {
+    if (nextIndex >= eventQueue.m_keyEvents.size()) {
+      return false;
+    }
+    const auto &recorded = eventQueue.m_keyEvents[nextIndex++];
+    type = recorded.type;
+    key = recorded.key;
+    mask = recorded.mask;
+    button = recorded.button;
+    return true;
+  };
+
+  EventTypes type = EventTypes::Unknown;
+  KeyID key = kKeyNone;
+  KeyModifierMask mask = 0;
+  KeyButton button = 0;
+
+  // Press and release Right Command -> kKeySuper_R
+  CGEventFlags rightCmdFlags = kCGEventFlagMaskCommand | NX_DEVICERCMDKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightCmdFlags), kVK_RightCommand,
+      rightCmdFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(mask, KeyModifierSuper);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightCommand + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightCommand, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightCommand + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Press Left Command, then Right Command simultaneously, release Left, then release Right
+  CGEventFlags leftCmdFlags = kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(leftCmdFlags), kVK_Command, leftCmdFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeySuper_L);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_Command + 1));
+
+  CGEventFlags bothCmdFlags = kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(bothCmdFlags), kVK_RightCommand, bothCmdFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(mask, KeyModifierSuper);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightCommand + 1));
+
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightCmdFlags), kVK_Command, rightCmdFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeySuper_L);
+  QCOMPARE(mask, KeyModifierSuper);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_Command + 1));
+
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightCommand, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightCommand + 1));
+
+  // Right Option -> kKeyAlt_R, Right Shift -> kKeyShift_R, Right Control -> kKeyControl_R
+  CGEventFlags rightOptFlags = kCGEventFlagMaskAlternate | NX_DEVICERALTKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightOptFlags), kVK_RightOption, rightOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyAlt_R);
+  QCOMPARE(mask, KeyModifierAlt);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightOption + 1));
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightOption, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyAlt_R);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightOption + 1));
+
+  CGEventFlags rightShiftFlags = kCGEventFlagMaskShift | NX_DEVICERSHIFTKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightShiftFlags), kVK_RightShift,
+      rightShiftFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyShift_R);
+  QCOMPARE(mask, KeyModifierShift);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightShift + 1));
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightShift, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyShift_R);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightShift + 1));
+
+  CGEventFlags rightCtrlFlags = kCGEventFlagMaskControl | NX_DEVICERCTLKEYMASK;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightCtrlFlags), kVK_RightControl,
+      rightCtrlFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, KeyModifierControl);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightControl, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+
+  // Synthetic event without device-side flags falls back to virtualKey and preserves active sides on other changes
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), KeyModifierSuper, kVK_RightCommand, kCGEventFlagMaskCommand
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightCommand + 1));
+
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), KeyModifierSuper | KeyModifierShift, kVK_Shift,
+      kCGEventFlagMaskCommand | kCGEventFlagMaskShift
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyShift_L);
+  QCOMPARE(mask, KeyModifierSuper | KeyModifierShift);
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightCommand, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyShift_L);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeySuper_R);
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Recover if m_mask diverged from tracked button state
+  keyState.onKey(static_cast<KeyButton>(kVK_RightCommand + 1), true, 0);
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), KeyModifierSuper, kVK_RightCommand, rightCmdFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeySuper_R);
+  QCOMPARE(keyState.getActiveModifiers(), KeyModifierSuper);
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightCommand, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(keyState.getActiveModifiers(), static_cast<KeyModifierMask>(0));
+}
+
 void OSXKeyStateTests::fakePollShift()
 {
   deskflow::KeyMap keyMap;
