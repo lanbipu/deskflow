@@ -35,6 +35,7 @@ class EventQueueTimer;
 class Mutex;
 class Thread;
 class OSXKeyState;
+class OSXFnKeyController;
 class OSXScreenSaver;
 class IEventQueue;
 class Mutex;
@@ -247,6 +248,7 @@ private:
 
   // keyboard stuff
   OSXKeyState *m_keyState;
+  std::unique_ptr<OSXFnKeyController> m_fnKeyController;
 
   // clipboards
   OSXClipboard m_pasteboard;

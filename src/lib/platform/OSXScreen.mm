@@ -26,6 +26,7 @@
 #include "mt/Thread.h"
 #include "platform/OSXClipboard.h"
 #include "platform/OSXEventQueueBuffer.h"
+#include "platform/OSXFnKeyController.h"
 #include "platform/OSXKeyState.h"
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
@@ -128,6 +129,10 @@ OSXScreen::OSXScreen(IEventQueue *events, bool isPrimary, bool enableLangSync)
       // we can't pass options to show the dialog, this must be done by the gui.
       if (!AXIsProcessTrusted()) {
         throw std::runtime_error("assistive devices does not trust this process, allow it in system settings.");
+      }
+
+      if (OSXFnKeyController::isEnabledFromEnv()) {
+        m_fnKeyController = std::make_unique<OSXFnKeyController>();
       }
     }
 
@@ -665,6 +670,9 @@ void OSXScreen::enable()
 
   if (m_isPrimary) {
     // FIXME -- start watching jump zones
+    if (m_fnKeyController) {
+      m_fnKeyController->warmUpAsync(true);
+    }
 
     // kCGEventTapOptionDefault = 0x00000000 (Missing in 10.4, so specified literally)
     m_eventTapPort = CGEventTapCreate(
@@ -727,6 +735,10 @@ void OSXScreen::disable()
     CFMachPortInvalidate(tapPort);
     CFRelease(tapPort);
   }
+
+  if (m_fnKeyController) {
+    m_fnKeyController->restoreAndWait();
+  }
   // FIXME -- allow system to enter power saving mode
 
   // uninstall clipboard timer
@@ -746,6 +758,9 @@ void OSXScreen::enter()
 
   if (m_isPrimary) {
     setZeroSuppressionInterval();
+    if (m_fnKeyController) {
+      m_fnKeyController->setRemoteScreenActive(false);
+    }
   } else {
     // reset buttons
     m_buttonState.reset();
@@ -774,6 +789,9 @@ void OSXScreen::leave()
 
   if (m_isPrimary) {
     avoidHesitatingCursor();
+    if (m_fnKeyController) {
+      m_fnKeyController->setRemoteScreenActive(true);
+    }
   }
 
   // now off screen
@@ -1050,6 +1068,10 @@ void OSXScreen::displayReconfigurationCallback(
 
 bool OSXScreen::onKey(CGEventRef event)
 {
+  if (m_isPrimary && !m_isOnScreen && m_fnKeyController) {
+    m_fnKeyController->retryIfNeeded();
+  }
+
   CGEventType eventKind = CGEventGetType(event);
 
   // get the key and active modifiers
@@ -1156,6 +1178,10 @@ bool OSXScreen::onKey(CGEventRef event)
 
 void OSXScreen::onMediaKey(CGEventRef event)
 {
+  if (m_isPrimary && !m_isOnScreen && m_fnKeyController) {
+    m_fnKeyController->retryIfNeeded();
+  }
+
   KeyID keyID;
   bool down;
   bool isRepeat;

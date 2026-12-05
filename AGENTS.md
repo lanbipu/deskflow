@@ -93,6 +93,18 @@
   - `src/unittests/platform/OSXKeyStateTests.{h,cpp}`：新增 `handleModifierKeys_leftAndRightSides()` 单测，覆盖右侧 Command/Option/Shift/Control、左右同时按下再交替释放、无设备位合成事件回退以及 `m_mask` 失步恢复。
 - **本机配套配置**：`~/Library/Deskflow/Deskflow.conf` 与 `~/Library/Deskflow/deskflow-server.conf` 中 `lanPC` 已配置 `super = alt`、`alt = super`，使空格左右 `Alt / Command` 键分别映射为 Windows 左 Alt 与右 Alt，左侧 `Start / Option` 映射为 Windows 键。
 
+### 8. macOS 切到副屏自动切换 F1–F12 为标准功能键（Apple 内置键盘 + Logitech HID++ 键盘）
+
+- **背景**：在 macOS 上默认 F1–F12 为媒体/系统功能键（亮度、音量等），需要按 `Fn + F1–F12` 才会发送标准 F1–F12；切到 Windows 客户端（`lanPC`）后希望默认直接按 F1–F12 就是标准 F1–F12 快捷键、按 `Fn + F1–F12` 才是功能键，切回 Mac 后自动恢复。此外，外接 Logitech MX Keys S 的 Fn 反转由键盘固件（HID++ 2.0 `0x40A3`）独立控制，不跟随 macOS `HIDFKeyMode`。
+- **改动文件**：
+  - `src/lib/platform/OSXFnKeyController.{h,cpp}`：新增后台异步控制器 `OSXFnKeyController` 与可注入后端 `IOSXFnKeyBackend` / `MacOSXFnKeyBackend`。
+    - Apple 内置键盘：通过 IOKit `IOHIDGetParameter` / `IOHIDSetParameter(kIOHIDFKeyModeKey)` 在内存中即时切换与恢复（不污染 `.GlobalPreferences.plist`）。
+    - Logitech HID++ 2.0 键盘（MX Keys S / MX Mechanical / K375s 等）：通过 `IOHIDManager` 打开 `0x046d` 的 vendor HID++ 接口（`0xFF00`/`0xFF43`），支持 `0x40A3`（查询 `HOSTS_INFO 0x1815` 获取真实 `currentHost`，绕过 MX Keys S 固件 `hostIndex=0xFF` 写入无效的缺陷）、`0x40A2` 与 `0x40A0`，后台线程异步收发（不阻塞主线程/事件循环），并缓存设备描述与在无线键盘休眠/热插拔时自动重探和重试。
+    - 仅记录并恢复本控制器实际改写过的状态：如果进入副屏前本机已处于标准 F1–F12 模式，切回 Mac 时不会误关。
+    - 支持环境变量 `DESKFLOW_OSX_STANDARD_FKEYS_ON_REMOTE`（默认开启；设为 `0`/`false`/`no`/`off` 时关闭）。
+  - `src/lib/platform/OSXScreen.{h,mm}`：在 `enable()` 时异步预热 Logitech 设备探测，在 `leave()` 时切为标准 F1–F12，在 `enter()` 时恢复本地模式，在 `onKey()`/`onMediaKey()` 离线失败时触发限频重试，在 `disable()` 及析构时同步等待恢复完成（保障休眠、停止服务或 `SIGTERM` 退出时必定恢复）。
+  - `src/lib/platform/CMakeLists.txt`、`src/unittests/platform/OSXFnKeyControllerTests.{h,cpp}`、`src/unittests/platform/CMakeLists.txt`：接入构建并补充状态机、保存/恢复、重试、重探与快速切屏合并单测。
+
 ---
 
 ## macOS 本地构建、测试与部署说明
@@ -106,16 +118,23 @@
 3. **打包与更新 `/Applications/Deskflow.app` 注意事项**：
    - 执行 `rm -rf build/install_stage && cmake --install build --prefix build/install_stage` 会触发 `macdeployqt`。
    - **已知坑点**：本机 `macdeployqt` 无法自动解析 `QtSvg.framework` / `libqsvg.dylib`，且不会自动改写 `deskflow-core` 对 `/opt/homebrew/opt/qtbase/lib/Qt{Core,Network}.framework` 的链接路径。
-   - 因此部署时应**先 `rm -f` 再复制**（避免 Apple Silicon 复用旧 vnode 导致内核 `cs_blob` 签名缓存失效）原地更新 `/Applications/Deskflow.app/Contents/MacOS/{Deskflow,deskflow-core}`（保留现有 `Contents/Frameworks/QtSvg.framework` 与 `Contents/PlugIns/imageformats/libqsvg.dylib`），并用 `install_name_tool` 将 `deskflow-core` 的 `QtCore` / `QtNetwork` 改为 `@loader_path/../Frameworks/...`：
+   - 因此部署时应**先 `rm -f` 再复制**（避免 Apple Silicon 复用旧 vnode 导致内核 `cs_blob` 签名缓存失效）原地更新 `/Applications/Deskflow.app/Contents/MacOS/{Deskflow,deskflow-core}`（保留现有 `Contents/Frameworks/QtSvg.framework` 与 `Contents/PlugIns/imageformats/libqsvg.dylib`），并用 `install_name_tool` 改写 Qt 框架路径，再使用本机钥匙串中的持久化证书签名（**禁止使用 `--sign -` ad-hoc 签名**）：
      ```bash
+     SIGN_IDENTITY="Apple Development: lanbipu@gmail.com (JDMVJW7L9C)"
+     install_name_tool \
+       -change /opt/homebrew/opt/qtbase/lib/QtWidgets.framework/Versions/A/QtWidgets @executable_path/../Frameworks/QtWidgets.framework/Versions/A/QtWidgets \
+       -change /opt/homebrew/opt/qtbase/lib/QtGui.framework/Versions/A/QtGui @executable_path/../Frameworks/QtGui.framework/Versions/A/QtGui \
+       -change /opt/homebrew/opt/qtbase/lib/QtNetwork.framework/Versions/A/QtNetwork @executable_path/../Frameworks/QtNetwork.framework/Versions/A/QtNetwork \
+       -change /opt/homebrew/opt/qtbase/lib/QtCore.framework/Versions/A/QtCore @executable_path/../Frameworks/QtCore.framework/Versions/A/QtCore \
+       /Applications/Deskflow.app/Contents/MacOS/Deskflow
      install_name_tool \
        -change /opt/homebrew/opt/qtbase/lib/QtNetwork.framework/Versions/A/QtNetwork @loader_path/../Frameworks/QtNetwork.framework/Versions/A/QtNetwork \
        -change /opt/homebrew/opt/qtbase/lib/QtCore.framework/Versions/A/QtCore @loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore \
        /Applications/Deskflow.app/Contents/MacOS/deskflow-core
-     codesign --force --sign - /Applications/Deskflow.app/Contents/MacOS/deskflow-core
-     codesign --force --sign - /Applications/Deskflow.app/Contents/MacOS/Deskflow
-     codesign --force --sign - /Applications/Deskflow.app
+     codesign --force --sign "$SIGN_IDENTITY" /Applications/Deskflow.app/Contents/MacOS/deskflow-core
+     codesign --force --sign "$SIGN_IDENTITY" /Applications/Deskflow.app/Contents/MacOS/Deskflow
+     codesign --force --sign "$SIGN_IDENTITY" /Applications/Deskflow.app
      codesign --verify --deep --strict /Applications/Deskflow.app
      ```
-   - ad-hoc 重签会改变 `/Applications/Deskflow.app` 的 `cdhash`，首次启动如因 `kTCCServiceAccessibility` 退出，需在 **系统设置 → 隐私与安全性 → 辅助功能** 中将 Deskflow 关闭再重新开启（或移除后重新添加），再启动 App。
+   - **稳定辅助功能权限说明**：ad-hoc 签名（`--sign -`）生成的 Designated Requirement 会绑定具体二进制的 `cdhash`，导致每次重编后 macOS TCC 都会令 `kTCCServiceAccessibility` 失效；改用钥匙串中固定的 `"Apple Development: lanbipu@gmail.com (JDMVJW7L9C)"` 证书签名后，Designated Requirement 仅绑定 `identifier "org.deskflow.deskflow"` 与证书主体 CN（不含 `cdhash`）。首次从 ad-hoc 切换到该证书需在 **系统设置 → 隐私与安全性 → 辅助功能** 中将 Deskflow 重新授权一次，此后每次重新编译部署都无需再次开关辅助功能。
    - 更新环境变量后使用 `launchctl setenv ...` 并同步写入 `~/Library/LaunchAgents/org.deskflow.deskflow.autostart.plist`，再重启 `/Applications/Deskflow.app`。

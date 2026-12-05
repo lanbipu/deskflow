@@ -74,6 +74,8 @@ elseif(APPLE)
     OSXCocoaApp.m
     OSXEventQueueBuffer.cpp
     OSXEventQueueBuffer.h
+    OSXFnKeyController.cpp
+    OSXFnKeyController.h
     OSXKeyState.cpp
     OSXKeyState.h
     OSXMediaKeySupport.h
