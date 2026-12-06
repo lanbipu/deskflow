@@ -43,6 +43,13 @@ public:
       void *target, KeyModifierMask oldMask, KeyModifierMask newMask, uint32_t virtualKey, CGEventFlags macMask
   );
 
+  void setRightOptionAsControl(bool enable);
+  bool isRightOptionAsControl() const;
+  bool remapModifierEvent(uint32_t &virtualKey, CGEventFlags &macMask) const;
+
+  static bool isRightOptionAsControlFromEnv();
+  static bool parseRightOptionAsControlEnvValue(const char *value);
+
   //@}
   //! @name accessors
   //@{
@@ -165,4 +172,5 @@ private:
   bool m_altPressed;
   bool m_superPressed;
   bool m_capsPressed;
+  bool m_rightOptionAsControl = false;
 };

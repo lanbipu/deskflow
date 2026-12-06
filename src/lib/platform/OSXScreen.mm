@@ -134,6 +134,11 @@ OSXScreen::OSXScreen(IEventQueue *events, bool isPrimary, bool enableLangSync)
       if (OSXFnKeyController::isEnabledFromEnv()) {
         m_fnKeyController = std::make_unique<OSXFnKeyController>();
       }
+
+      if (OSXKeyState::isRightOptionAsControlFromEnv()) {
+        m_keyState->setRightOptionAsControl(true);
+        LOG_NOTE("mapping macOS Right Option to Right Control for remote screens");
+      }
     }
 
     // install display manager notification handler
@@ -1081,6 +1086,7 @@ bool OSXScreen::onKey(CGEventRef event)
 
   // Special handling to track state of modifiers
   if (eventKind == kCGEventFlagsChanged) {
+    m_keyState->remapModifierEvent(virtualKey, macMask);
     // get old and new modifier state
     KeyModifierMask oldMask = getActiveModifiers();
     KeyModifierMask newMask = m_keyState->mapModifiersFromOSX(macMask);
@@ -1115,8 +1121,11 @@ bool OSXScreen::onKey(CGEventRef event)
   }
 
   // check for hot key
+  uint32_t effectiveVK = virtualKey;
+  CGEventFlags effectiveMacMask = macMask;
+  m_keyState->remapModifierEvent(effectiveVK, effectiveMacMask);
   HotKeyToIDMap::const_iterator i =
-      m_hotKeyToIDMap.find(HotKeyItem(virtualKey, m_keyState->mapModifiersToCarbon(macMask) & 0xff00u));
+      m_hotKeyToIDMap.find(HotKeyItem(effectiveVK, m_keyState->mapModifiersToCarbon(effectiveMacMask) & 0xff00u));
   if (i != m_hotKeyToIDMap.end()) {
     uint32_t id = i->second;
 

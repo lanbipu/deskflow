@@ -16,6 +16,7 @@
     - `DESKFLOW_MOUSE_ADJUSTMENT=1.5`
     - `DESKFLOW_WHEEL_ADJUSTMENT=0.5`
     - `DESKFLOW_OSX_IGNORE_DISPLAYS=left`
+    - `DESKFLOW_OSX_RIGHT_OPTION_AS_CONTROL=1`
 
 ---
 
@@ -104,6 +105,15 @@
     - 支持环境变量 `DESKFLOW_OSX_STANDARD_FKEYS_ON_REMOTE`（默认开启；设为 `0`/`false`/`no`/`off` 时关闭）。
   - `src/lib/platform/OSXScreen.{h,mm}`：在 `enable()` 时异步预热 Logitech 设备探测，在 `leave()` 时切为标准 F1–F12，在 `enter()` 时恢复本地模式，在 `onKey()`/`onMediaKey()` 离线失败时触发限频重试，在 `disable()` 及析构时同步等待恢复完成（保障休眠、停止服务或 `SIGTERM` 退出时必定恢复）。
   - `src/lib/platform/CMakeLists.txt`、`src/unittests/platform/OSXFnKeyControllerTests.{h,cpp}`、`src/unittests/platform/CMakeLists.txt`：接入构建并补充状态机、保存/恢复、重试、重探与快速切屏合并单测。
+
+### 9. macOS 远端将右侧 Option 映射为右 Control（适配双系统键盘 `ctrl | opt` 键）
+
+- **背景**：Logitech MX Keys S 在 macOS 布局下，空格右侧印有 `ctrl | opt` 的双系统键实际发出的是 macOS 右 Option（HID `0x07:0xE6`、`kVK_RightOption`）。配合 `lanPC` 的 `alt = super` 规则后，该键会被译成 `kKeySuper_R`（`VK_RWIN`）而非右 Control；而在 Windows 端希望该键按其 `ctrl` 标识作为右 Control（`VK_RCONTROL`）使用，同时保留左侧 `start | opt` 映射为左 Win 键，且不影响 macOS 本机的右 Option。
+- **改动文件**：
+  - `src/lib/platform/OSXKeyState.{h,cpp}`：新增 `setRightOptionAsControl()`、`remapModifierEvent()`、`isRightOptionAsControlFromEnv()` 及 `parseRightOptionAsControlEnvValue()`，在 `handleModifierKeys()`、`mapKeyFromEvent()`、`pollActiveModifiers()` 与 `pollPressedKeys()` 中将 `kVK_RightOption`（`NX_DEVICERALTKEYMASK`）重映射为 `kVK_RightControl`（`kKeyControl_R` / `KeyModifierControl`），保持 `Left Option` 与 `Left Control` 独立且支持并发组合键（如 `左 Option + 右 Option + 方向键` → `Win + Ctrl + 方向键`、`右 Option + C` → `Ctrl + C`）。
+  - `src/lib/platform/OSXScreen.mm`：在 primary 服务端构造时读取环境变量 `DESKFLOW_OSX_RIGHT_OPTION_AS_CONTROL`（`1`/`true`/`yes`/`on` 开启）并启用映射，在 `onKey()` 中于 `mapModifiersFromOSX` 与快捷键匹配前调用 `remapModifierEvent()`；macOS 本机事件仍原样返回给系统不受影响。
+  - `src/unittests/platform/OSXKeyStateTests.{h,cpp}`：新增单测覆盖单键按放、与左 Option/左 Control 并发按放、无设备位合成事件、幂等性、组合键 `mapKeyFromEvent`（`右 Option + C` → `'c'` + `KeyModifierControl`）及环境变量解析。
+- **本机配套配置**：已在 `~/Library/LaunchAgents/org.deskflow.deskflow.autostart.plist` 与 `launchctl setenv` 中配置 `DESKFLOW_OSX_RIGHT_OPTION_AS_CONTROL=1`。
 
 ---
 

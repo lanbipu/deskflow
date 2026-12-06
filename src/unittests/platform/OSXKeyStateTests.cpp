@@ -251,6 +251,218 @@ void OSXKeyStateTests::handleModifierKeys_leftAndRightSides()
   QCOMPARE(keyState.getActiveModifiers(), static_cast<KeyModifierMask>(0));
 }
 
+void OSXKeyStateTests::handleModifierKeys_rightOptionAsControl()
+{
+  class RecordingEventQueue : public EventQueue
+  {
+  public:
+    struct RecordedKeyEvent
+    {
+      EventTypes type;
+      KeyID key;
+      KeyModifierMask mask;
+      KeyButton button;
+    };
+
+    void addEvent(Event &&event) override
+    {
+      if (event.getType() == EventTypes::KeyStateKeyDown || event.getType() == EventTypes::KeyStateKeyUp) {
+        auto *info = static_cast<IKeyState::KeyInfo *>(event.getData());
+        m_keyEvents.push_back({event.getType(), info->m_key, info->m_mask, info->m_button});
+      }
+      Event::deleteData(event);
+    }
+
+    std::vector<RecordedKeyEvent> m_keyEvents;
+  };
+
+  deskflow::KeyMap keyMap;
+  RecordingEventQueue eventQueue;
+  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
+  keyState.setRightOptionAsControl(true);
+  QVERIFY(keyState.isRightOptionAsControl());
+  void *target = &keyState;
+
+  size_t nextIndex = 0;
+  auto popKeyEvent = [&](EventTypes &type, KeyID &key, KeyModifierMask &mask, KeyButton &button) {
+    if (nextIndex >= eventQueue.m_keyEvents.size()) {
+      return false;
+    }
+    const auto &recorded = eventQueue.m_keyEvents[nextIndex++];
+    type = recorded.type;
+    key = recorded.key;
+    mask = recorded.mask;
+    button = recorded.button;
+    return true;
+  };
+
+  EventTypes type = EventTypes::Unknown;
+  KeyID key = kKeyNone;
+  KeyModifierMask mask = 0;
+  KeyButton button = 0;
+
+  // 1. Right Option alone -> Right Control (kKeyControl_R, KeyModifierControl)
+  const CGEventFlags rightOptFlags = kCGEventFlagMaskAlternate | NX_DEVICERALTKEYMASK | 0x100;
+  uint32_t vk = kVK_RightOption;
+  CGEventFlags flags = rightOptFlags;
+  QVERIFY(keyState.remapModifierEvent(vk, flags));
+  QCOMPARE(vk, static_cast<uint32_t>(kVK_RightControl));
+  QCOMPARE(keyState.mapModifiersFromOSX(flags), KeyModifierControl);
+  // Idempotent on second call
+  QVERIFY(!keyState.remapModifierEvent(vk, flags));
+
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(flags), vk, flags);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, KeyModifierControl);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightOption, 0x100);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // 2. Left Option remains Left Option (kKeyAlt_L, KeyModifierAlt)
+  const CGEventFlags leftOptFlags = kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK | 0x100;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(leftOptFlags), kVK_Option, leftOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyAlt_L);
+  QCOMPARE(mask, KeyModifierAlt);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_Option + 1));
+
+  // 3. Left Option + Right Option simultaneously -> Alt_L + Control_R
+  const CGEventFlags bothOptFlags = kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK | 0x100;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(bothOptFlags), kVK_RightOption, bothOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, KeyModifierAlt | KeyModifierControl);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Release Left Option first while Right Option stays down
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightOptFlags), kVK_Option, rightOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyAlt_L);
+  QCOMPARE(mask, KeyModifierControl);
+  QCOMPARE(button, static_cast<KeyButton>(kVK_Option + 1));
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Release Right Option
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightOption, 0x100);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+  QCOMPARE(button, static_cast<KeyButton>(kVK_RightControl + 1));
+
+  // 4. Left Control + Right Option simultaneously -> Control_L + Control_R
+  const CGEventFlags leftCtrlFlags = kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK | 0x100;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(leftCtrlFlags), kVK_Control, leftCtrlFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_L);
+  QCOMPARE(mask, KeyModifierControl);
+
+  const CGEventFlags leftCtrlAndRightOptFlags = leftCtrlFlags | rightOptFlags;
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(leftCtrlAndRightOptFlags), kVK_RightOption,
+      leftCtrlAndRightOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, KeyModifierControl);
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Release Left Control while Right Option remains down
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightOptFlags), kVK_Control, rightOptFlags
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_L);
+  QCOMPARE(mask, KeyModifierControl);
+  QVERIFY(!popKeyEvent(type, key, mask, button));
+
+  // Release Right Option
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightOption, 0x100);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+
+  // 5. Synthetic Right Option without device-side bits
+  keyState.handleModifierKeys(
+      target, keyState.getActiveModifiers(), KeyModifierAlt, kVK_RightOption, kCGEventFlagMaskAlternate
+  );
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyDown);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, KeyModifierControl);
+  keyState.handleModifierKeys(target, keyState.getActiveModifiers(), 0, kVK_RightOption, 0);
+  QVERIFY(popKeyEvent(type, key, mask, button));
+  QCOMPARE(type, EventTypes::KeyStateKeyUp);
+  QCOMPARE(key, kKeyControl_R);
+  QCOMPARE(mask, static_cast<KeyModifierMask>(0));
+}
+
+void OSXKeyStateTests::mapKeyFromEvent_rightOptionAsControlCombo()
+{
+  deskflow::KeyMap keyMap;
+  EventQueue eventQueue;
+  OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
+  keyState.setRightOptionAsControl(true);
+
+  const CGEventFlags rightOptFlags = kCGEventFlagMaskAlternate | NX_DEVICERALTKEYMASK | 0x100;
+  keyState.handleModifierKeys(
+      &keyState, keyState.getActiveModifiers(), keyState.mapModifiersFromOSX(rightOptFlags), kVK_RightOption,
+      rightOptFlags
+  );
+
+  CGEventRef keyEvent = CGEventCreateKeyboardEvent(nullptr, kVK_ANSI_C, true);
+  QVERIFY(keyEvent != nullptr);
+  CGEventSetFlags(keyEvent, rightOptFlags);
+
+  OSXKeyState::KeyIDs ids;
+  KeyModifierMask maskOut = 0;
+  const KeyButton button = keyState.mapKeyFromEvent(ids, &maskOut, keyEvent);
+  CFRelease(keyEvent);
+
+  QCOMPARE(button, static_cast<KeyButton>(kVK_ANSI_C + 1));
+  QCOMPARE(ids.size(), static_cast<size_t>(1));
+  QCOMPARE(ids[0], static_cast<KeyID>('c'));
+  QCOMPARE(maskOut, KeyModifierControl);
+}
+
+void OSXKeyStateTests::parseRightOptionAsControlEnvValue()
+{
+  QVERIFY(!OSXKeyState::parseRightOptionAsControlEnvValue(nullptr));
+  QVERIFY(!OSXKeyState::parseRightOptionAsControlEnvValue(""));
+  QVERIFY(!OSXKeyState::parseRightOptionAsControlEnvValue("0"));
+  QVERIFY(!OSXKeyState::parseRightOptionAsControlEnvValue("false"));
+  QVERIFY(!OSXKeyState::parseRightOptionAsControlEnvValue("off"));
+  QVERIFY(OSXKeyState::parseRightOptionAsControlEnvValue("1"));
+  QVERIFY(OSXKeyState::parseRightOptionAsControlEnvValue("true"));
+  QVERIFY(OSXKeyState::parseRightOptionAsControlEnvValue(" YES "));
+  QVERIFY(OSXKeyState::parseRightOptionAsControlEnvValue("On"));
+}
+
 void OSXKeyStateTests::fakePollShift()
 {
   deskflow::KeyMap keyMap;

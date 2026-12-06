@@ -14,6 +14,11 @@
 #include <Carbon/Carbon.h>
 #include <IOKit/hidsystem/IOHIDLib.h>
 
+#include <cctype>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -201,6 +206,7 @@ void OSXKeyState::init()
   m_altPressed = false;
   m_superPressed = false;
   m_capsPressed = false;
+  m_rightOptionAsControl = false;
 
   // build virtual key map
   for (size_t i = 0; i < sizeof(s_controlKeys) / sizeof(s_controlKeys[0]); ++i) {
@@ -310,8 +316,10 @@ KeyButton OSXKeyState::mapKeyFromEvent(KeyIDs &ids, KeyModifierMask *maskOut, CG
   // get the event modifiers and remove the command and control
   // keys.  note if we used them though.
   // UCKeyTranslate expects old-style Carbon modifiers, so convert.
-  uint32_t modifiers;
-  modifiers = mapModifiersToCarbon(CGEventGetFlags(event));
+  CGEventFlags eventFlags = CGEventGetFlags(event);
+  uint32_t eventKeyCode = vkCode;
+  remapModifierEvent(eventKeyCode, eventFlags);
+  uint32_t modifiers = mapModifiersToCarbon(eventFlags);
   static const uint32_t s_commandModifiers = cmdKey | controlKey | rightControlKey;
   bool isCommand = ((modifiers & s_commandModifiers) != 0);
   modifiers &= ~s_commandModifiers;
@@ -429,6 +437,20 @@ KeyModifierMask OSXKeyState::pollActiveModifiers() const
     outMask |= KeyModifierNumLock;
   }
 
+  if (m_rightOptionAsControl && (outMask & KeyModifierAlt) != 0) {
+    ::KeyMap km;
+    GetKeys(km);
+    const auto *m = reinterpret_cast<const uint8_t *>(km);
+    const bool leftOptDown = (m[kVK_Option / 8] & (1u << (kVK_Option % 8))) != 0;
+    const bool rightOptDown = (m[kVK_RightOption / 8] & (1u << (kVK_RightOption % 8))) != 0;
+    if (rightOptDown) {
+      outMask |= KeyModifierControl;
+      if (!leftOptDown) {
+        outMask &= ~KeyModifierAlt;
+      }
+    }
+  }
+
   LOG_DEBUG1("mask=%04x outMask=%04x", mask, outMask);
   return outMask;
 }
@@ -456,7 +478,11 @@ void OSXKeyState::pollPressedKeys(KeyButtonSet &pressedKeys) const
   for (uint32_t i = 0; i < 16; ++i) {
     for (uint32_t j = 0; j < 8; ++j) {
       if ((m[i] & (1u << j)) != 0) {
-        pressedKeys.insert(mapVirtualKeyToKeyButton(8 * i + j));
+        uint32_t vk = 8 * i + j;
+        if (m_rightOptionAsControl && vk == kVK_RightOption) {
+          vk = kVK_RightControl;
+        }
+        pressedKeys.insert(mapVirtualKeyToKeyButton(vk));
       }
     }
   }
@@ -846,10 +872,95 @@ void OSXKeyState::handleModifierKeys(void *target, KeyModifierMask oldMask, KeyM
   }
 }
 
+void OSXKeyState::setRightOptionAsControl(bool enable)
+{
+  m_rightOptionAsControl = enable;
+}
+
+bool OSXKeyState::isRightOptionAsControl() const
+{
+  return m_rightOptionAsControl;
+}
+
+bool OSXKeyState::parseRightOptionAsControlEnvValue(const char *value)
+{
+  if (!value || !*value) {
+    return false;
+  }
+  std::string_view sv(value);
+  size_t start = 0;
+  while (start < sv.size() && std::isspace(static_cast<unsigned char>(sv[start]))) {
+    ++start;
+  }
+  size_t end = sv.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(sv[end - 1]))) {
+    --end;
+  }
+  std::string lower;
+  lower.reserve(end - start);
+  for (size_t i = start; i < end; ++i) {
+    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
+  }
+  return lower == "1" || lower == "true" || lower == "yes" || lower == "on";
+}
+
+bool OSXKeyState::isRightOptionAsControlFromEnv()
+{
+  return parseRightOptionAsControlEnvValue(std::getenv("DESKFLOW_OSX_RIGHT_OPTION_AS_CONTROL"));
+}
+
+bool OSXKeyState::remapModifierEvent(uint32_t &virtualKey, CGEventFlags &macMask) const
+{
+  if (!m_rightOptionAsControl) {
+    return false;
+  }
+
+  bool changed = false;
+  const bool hasRightOptBit = (macMask & NX_DEVICERALTKEYMASK) != 0;
+  const bool hasLeftOptBit = (macMask & NX_DEVICELALTKEYMASK) != 0;
+  const bool hasAltFlag = (macMask & kCGEventFlagMaskAlternate) != 0;
+
+  if (hasRightOptBit) {
+    macMask &= ~NX_DEVICERALTKEYMASK;
+    if (!hasLeftOptBit) {
+      macMask &= ~kCGEventFlagMaskAlternate;
+    }
+    macMask |= (kCGEventFlagMaskControl | NX_DEVICERCTLKEYMASK);
+    changed = true;
+  } else if (virtualKey == kVK_RightOption && hasAltFlag && !hasLeftOptBit) {
+    // Fallback for synthetic events without device-side Alt bits.
+    const bool wasLeftOptDown = isKeyDown(mapVirtualKeyToKeyButton(kVK_Option));
+    const bool wasRightCtrlDown = isKeyDown(mapVirtualKeyToKeyButton(kVK_RightControl));
+    if (wasRightCtrlDown && wasLeftOptDown) {
+      // Right Option (mapped to Right Control) is being released while Left Option remains down.
+      macMask |= NX_DEVICELALTKEYMASK;
+    } else {
+      if (wasLeftOptDown) {
+        macMask |= NX_DEVICELALTKEYMASK;
+      } else {
+        macMask &= ~kCGEventFlagMaskAlternate;
+      }
+      macMask |= (kCGEventFlagMaskControl | NX_DEVICERCTLKEYMASK);
+    }
+    changed = true;
+  }
+
+  if (virtualKey == kVK_RightOption) {
+    virtualKey = kVK_RightControl;
+    changed = true;
+  }
+
+  return changed;
+}
+
 void OSXKeyState::handleModifierKeys(
     void *target, KeyModifierMask oldMask, KeyModifierMask newMask, uint32_t virtualKey, CGEventFlags macMask
 )
 {
+  if (remapModifierEvent(virtualKey, macMask)) {
+    newMask = mapModifiersFromOSX(macMask);
+  }
+
   struct ModifierPair
   {
     KeyModifierMask mask;
