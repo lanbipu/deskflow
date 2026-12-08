@@ -102,9 +102,10 @@
     - Apple 内置键盘：通过 IOKit `IOHIDGetParameter` / `IOHIDSetParameter(kIOHIDFKeyModeKey)` 在内存中即时切换与恢复（不污染 `.GlobalPreferences.plist`）。
     - Logitech HID++ 2.0 键盘（MX Keys S / MX Mechanical / K375s 等）：通过 `IOHIDManager` 打开 `0x046d` 的 vendor HID++ 接口（`0xFF00`/`0xFF43`），支持 `0x40A3`（查询 `HOSTS_INFO 0x1815` 获取真实 `currentHost`，绕过 MX Keys S 固件 `hostIndex=0xFF` 写入无效的缺陷）、`0x40A2` 与 `0x40A0`，后台线程异步收发（不阻塞主线程/事件循环），并缓存设备描述与在无线键盘休眠/热插拔时自动重探和重试。
     - 仅记录并恢复本控制器实际改写过的状态：如果进入副屏前本机已处于标准 F1–F12 模式，切回 Mac 时不会误关。
+    - 断联恢复与防卡死保障：切回本地若因无线键盘深度休眠（Bolt 返回 `0x04`）或超时导致恢复失败，不会丢弃待恢复状态，也不会在下次切往副屏时将已改写状态误存为本地偏好；同时在本地按键/媒体键事件触发（短冷却）与后台退避定时器上自动重试，并在发送切换前支持 5ms 级取消检查（快速擦边切回时直接中止 `GET`/重探，不再误发远端切换）；此外通过 `~/Library/Deskflow/fnkey-restore.state` 持久化未恢复的改写记录，保障崩溃、强杀或系统休眠期间未完成恢复的设备在下次启动/唤醒时自动恢复。
     - 支持环境变量 `DESKFLOW_OSX_STANDARD_FKEYS_ON_REMOTE`（默认开启；设为 `0`/`false`/`no`/`off` 时关闭）。
-  - `src/lib/platform/OSXScreen.{h,mm}`：在 `enable()` 时异步预热 Logitech 设备探测，在 `leave()` 时切为标准 F1–F12，在 `enter()` 时恢复本地模式，在 `onKey()`/`onMediaKey()` 离线失败时触发限频重试，在 `disable()` 及析构时同步等待恢复完成（保障休眠、停止服务或 `SIGTERM` 退出时必定恢复）。
-  - `src/lib/platform/CMakeLists.txt`、`src/unittests/platform/OSXFnKeyControllerTests.{h,cpp}`、`src/unittests/platform/CMakeLists.txt`：接入构建并补充状态机、保存/恢复、重试、重探与快速切屏合并单测。
+  - `src/lib/platform/OSXScreen.{h,mm}`：在 `enable()` 时异步预热 Logitech 设备探测，在 `leave()` 时切为标准 F1–F12，在 `enter()` 时恢复本地模式，在 `onKey()`/`onMediaKey()`（本地与远端均生效）存在未完成切换或待恢复状态时触发限频重试，在 `disable()` 及析构时同步等待恢复完成（保障休眠、停止服务或 `SIGTERM` 退出时必定恢复）。
+  - `src/lib/platform/CMakeLists.txt`、`src/unittests/platform/OSXFnKeyControllerTests.{h,cpp}`、`src/unittests/platform/CMakeLists.txt`：接入构建并补充状态机、保存/恢复、本地重试防状态污染、后台自动重试、超时兜底恢复、中途取消与持久化恢复单测。
 
 ### 9. macOS 远端将右侧 Option 映射为右 Control（适配双系统键盘 `ctrl | opt` 键）
 

@@ -19,7 +19,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <set>
+#include <sstream>
 #include <string_view>
 
 #pragma clang diagnostic push
@@ -42,9 +45,37 @@ constexpr uint16_t kFeatureFnInversion = 0x40a0;
 constexpr uint16_t kFeatureNewFnInversion = 0x40a2;
 constexpr uint16_t kFeatureMultiHostFnInversion = 0x40a3;
 
-constexpr int kDiscoveryTimeoutMs = 1500;
-constexpr int kSwitchTimeoutMs = 2000;
+constexpr int kDiscoveryTimeoutMs = 2000;
+constexpr int kSwitchTimeoutMs = 3000;
 constexpr auto kEmptyRediscoveryCooldown = std::chrono::seconds(10);
+
+bool samePhysicalLogitechTarget(const LogitechFnTarget &a, const LogitechFnTarget &b)
+{
+  return a.productId == b.productId && a.deviceIndex == b.deviceIndex && a.fnFeatureId == b.fnFeatureId;
+}
+
+std::filesystem::path pendingRestoreStatePath()
+{
+  const char *home = std::getenv("HOME");
+  if (home == nullptr || *home == '\0') {
+    return {};
+  }
+  return std::filesystem::path(home) / "Library" / "Deskflow" / "fnkey-restore.state";
+}
+
+std::string sanitizeSingleLine(std::string_view sv)
+{
+  std::string out;
+  out.reserve(sv.size());
+  for (char ch : sv) {
+    if (ch == '\r' || ch == '\n') {
+      out.push_back(' ');
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
 
 std::string toLowerTrimmed(std::string_view sv)
 {
@@ -267,10 +298,13 @@ public:
 
   bool request(
       uint8_t devIdx, uint8_t featIdx, uint8_t funcId, const uint8_t *params, size_t paramLen, uint8_t outReply[20],
-      int timeoutMs, CFIndex minReplyLen = 5
+      int timeoutMs, CFIndex minReplyLen = 5, const IOSXFnKeyBackend::CancelCheck &shouldCancel = {}
   )
   {
     if (!m_opened) {
+      return false;
+    }
+    if (shouldCancel && shouldCancel()) {
       return false;
     }
 
@@ -297,13 +331,16 @@ public:
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (!m_state.received) {
+      if (shouldCancel && shouldCancel()) {
+        return false;
+      }
       const auto now = std::chrono::steady_clock::now();
       if (now >= deadline) {
         return false;
       }
       const auto remainingMs =
           std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-      const double sliceSec = std::min<double>(0.02, std::max<double>(0.001, static_cast<double>(remainingMs) / 1000.0));
+      const double sliceSec = std::min<double>(0.005, std::max<double>(0.001, static_cast<double>(remainingMs) / 1000.0));
       CFRunLoopRunInMode(kCFRunLoopDefaultMode, sliceSec, true);
     }
 
@@ -366,11 +403,19 @@ public:
 
   std::vector<LogitechFnTarget> discoverLogitechTargets() override
   {
+    return discoverLogitechTargets({});
+  }
+
+  std::vector<LogitechFnTarget> discoverLogitechTargets(const CancelCheck &shouldCancel) override
+  {
     std::vector<LogitechFnTarget> targets;
     std::set<std::string> seenKeys;
 
     const uint32_t usagePages[] = {kHidppUsagePageVendor, kHidppUsagePageVendorAlt};
     for (uint32_t usagePage : usagePages) {
+      if (shouldCancel && shouldCancel()) {
+        break;
+      }
       ScopedCF<IOHIDManagerRef> manager(IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone));
       if (!manager) {
         continue;
@@ -389,8 +434,11 @@ public:
           std::vector<const void *> rawDevices(static_cast<size_t>(count));
           CFSetGetValues(devices.get(), rawDevices.data());
           for (const void *ptr : rawDevices) {
+            if (shouldCancel && shouldCancel()) {
+              break;
+            }
             auto device = static_cast<IOHIDDeviceRef>(const_cast<void *>(ptr));
-            probeDevice(device, usagePage, targets, seenKeys);
+            probeDevice(device, usagePage, targets, seenKeys, shouldCancel);
           }
         }
       }
@@ -403,11 +451,23 @@ public:
 
   bool getLogitechStandardFKeys(const LogitechFnTarget &target, bool &standardFKeys) override
   {
+    return getLogitechStandardFKeys(target, standardFKeys, {});
+  }
+
+  bool getLogitechStandardFKeys(
+      const LogitechFnTarget &target, bool &standardFKeys, const CancelCheck &shouldCancel
+  ) override
+  {
+    if (shouldCancel && shouldCancel()) {
+      return false;
+    }
     return withMatchedDevice(target, [&](ScopedHidppDeviceSession &session) {
       uint8_t reply[20] = {};
       if (target.fnFeatureId == kFeatureMultiHostFnInversion) {
         const uint8_t param[1] = {target.hostIndex};
-        if (!session.request(target.deviceIndex, target.fnFeatureIdx, 0x00, param, 1, reply, kSwitchTimeoutMs, 6)) {
+        if (!session.request(
+                target.deviceIndex, target.fnFeatureIdx, 0x00, param, 1, reply, kSwitchTimeoutMs, 6, shouldCancel
+            )) {
           return false;
         }
         // In Logitech HID++ 0x40A3, state==0 means bare F1-F12 send standard F1-F12;
@@ -416,7 +476,9 @@ public:
         return true;
       }
 
-      if (!session.request(target.deviceIndex, target.fnFeatureIdx, 0x00, nullptr, 0, reply, kSwitchTimeoutMs, 5)) {
+      if (!session.request(
+              target.deviceIndex, target.fnFeatureIdx, 0x00, nullptr, 0, reply, kSwitchTimeoutMs, 5, shouldCancel
+          )) {
         return false;
       }
       standardFKeys = (reply[4] == 0);
@@ -445,6 +507,131 @@ public:
     });
   }
 
+  void savePendingRestoreState(bool systemNeedsRestore, const std::vector<LogitechFnTarget> &logiTargets) override
+  {
+    const auto path = pendingRestoreStatePath();
+    if (path.empty()) {
+      return;
+    }
+
+    std::error_code ec;
+    auto tmpPath = path;
+    tmpPath += ".tmp";
+
+    if (!systemNeedsRestore && logiTargets.empty()) {
+      std::filesystem::remove(path, ec);
+      std::filesystem::remove(tmpPath, ec);
+      return;
+    }
+
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) {
+      return;
+    }
+
+    std::ofstream out(tmpPath, std::ios::out | std::ios::trunc);
+    if (!out.is_open()) {
+      return;
+    }
+
+    out << "v1\n";
+    if (systemNeedsRestore) {
+      out << "system 1\n";
+    }
+    for (const auto &target : logiTargets) {
+      char line[256];
+      std::snprintf(
+          line, sizeof(line), "logi 0x%x 0x%llx 0x%x %u 0x%x %u %u ", target.productId,
+          static_cast<unsigned long long>(target.locationId), target.usagePage,
+          static_cast<unsigned>(target.deviceIndex), static_cast<unsigned>(target.fnFeatureId),
+          static_cast<unsigned>(target.fnFeatureIdx), static_cast<unsigned>(target.hostIndex)
+      );
+      out << line << sanitizeSingleLine(target.deviceName) << "\n";
+    }
+    out.flush();
+    const bool writeOk = out.good();
+    out.close();
+    if (!writeOk) {
+      std::filesystem::remove(tmpPath, ec);
+      return;
+    }
+
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec) {
+      std::filesystem::remove(tmpPath, ec);
+    }
+  }
+
+  bool loadPendingRestoreState(bool &systemNeedsRestore, std::vector<LogitechFnTarget> &logiTargets) override
+  {
+    systemNeedsRestore = false;
+    logiTargets.clear();
+
+    const auto path = pendingRestoreStatePath();
+    if (path.empty()) {
+      return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || ec) {
+      return false;
+    }
+
+    std::ifstream in(path);
+    if (!in.is_open()) {
+      return false;
+    }
+
+    std::string line;
+    while (std::getline(in, line)) {
+      std::istringstream iss(line);
+      std::string tag;
+      if (!(iss >> tag)) {
+        continue;
+      }
+      if (tag == "system") {
+        int flag = 0;
+        if (iss >> flag && flag != 0) {
+          systemNeedsRestore = true;
+        }
+      } else if (tag == "logi") {
+        std::string prodStr, locStr, upStr, devStr, featIdStr, featIdxStr, hostStr;
+        if (!(iss >> prodStr >> locStr >> upStr >> devStr >> featIdStr >> featIdxStr >> hostStr)) {
+          continue;
+        }
+        try {
+          const unsigned long prod = std::stoul(prodStr, nullptr, 0);
+          const unsigned long long loc = std::stoull(locStr, nullptr, 0);
+          const unsigned long up = std::stoul(upStr, nullptr, 0);
+          const unsigned long dev = std::stoul(devStr, nullptr, 0);
+          const unsigned long featId = std::stoul(featIdStr, nullptr, 0);
+          const unsigned long featIdx = std::stoul(featIdxStr, nullptr, 0);
+          const unsigned long host = std::stoul(hostStr, nullptr, 0);
+          if (prod == 0 || dev > 0xff || featId == 0 || featId > 0xffff || featIdx == 0 || featIdx > 0xff ||
+              host > 0xff) {
+            continue;
+          }
+          LogitechFnTarget target;
+          target.productId = static_cast<uint32_t>(prod);
+          target.locationId = static_cast<int64_t>(loc);
+          target.usagePage = static_cast<uint32_t>(up);
+          target.deviceIndex = static_cast<uint8_t>(dev);
+          target.fnFeatureId = static_cast<uint16_t>(featId);
+          target.fnFeatureIdx = static_cast<uint8_t>(featIdx);
+          target.hostIndex = static_cast<uint8_t>(host);
+          std::getline(iss >> std::ws, target.deviceName);
+          if (target.deviceName.empty()) {
+            target.deviceName = "Logitech Keyboard";
+          }
+          logiTargets.push_back(std::move(target));
+        } catch (...) {
+        }
+      }
+    }
+
+    return systemNeedsRestore || !logiTargets.empty();
+  }
+
 private:
   static io_connect_t openHIDSystemConnect()
   {
@@ -462,12 +649,13 @@ private:
   }
 
   static bool lookupFeatureIndex(
-      ScopedHidppDeviceSession &session, uint8_t devIdx, uint16_t featureId, uint8_t &featureIdx
+      ScopedHidppDeviceSession &session, uint8_t devIdx, uint16_t featureId, uint8_t &featureIdx,
+      const CancelCheck &shouldCancel = {}
   )
   {
     const uint8_t params[2] = {static_cast<uint8_t>(featureId >> 8), static_cast<uint8_t>(featureId & 0xff)};
     uint8_t reply[20] = {};
-    if (!session.request(devIdx, 0x00, 0x00, params, 2, reply, kDiscoveryTimeoutMs)) {
+    if (!session.request(devIdx, 0x00, 0x00, params, 2, reply, kDiscoveryTimeoutMs, 5, shouldCancel)) {
       return false;
     }
     if (reply[4] == 0) {
@@ -477,14 +665,15 @@ private:
     return true;
   }
 
-  static std::string queryDeviceName(ScopedHidppDeviceSession &session, uint8_t devIdx)
+  static std::string
+  queryDeviceName(ScopedHidppDeviceSession &session, uint8_t devIdx, const CancelCheck &shouldCancel = {})
   {
     uint8_t nameFeatIdx = 0;
-    if (!lookupFeatureIndex(session, devIdx, kFeatureDeviceName, nameFeatIdx)) {
+    if (!lookupFeatureIndex(session, devIdx, kFeatureDeviceName, nameFeatIdx, shouldCancel)) {
       return {};
     }
     uint8_t lenReply[20] = {};
-    if (!session.request(devIdx, nameFeatIdx, 0x00, nullptr, 0, lenReply, kDiscoveryTimeoutMs)) {
+    if (!session.request(devIdx, nameFeatIdx, 0x00, nullptr, 0, lenReply, kDiscoveryTimeoutMs, 5, shouldCancel)) {
       return {};
     }
     const size_t totalLen = std::min<size_t>(lenReply[4], 48);
@@ -494,9 +683,12 @@ private:
     std::string name;
     name.reserve(totalLen);
     for (size_t offset = 0; offset < totalLen; offset += 16) {
+      if (shouldCancel && shouldCancel()) {
+        return {};
+      }
       const uint8_t param[1] = {static_cast<uint8_t>(offset)};
       uint8_t chunk[20] = {};
-      if (!session.request(devIdx, nameFeatIdx, 0x01, param, 1, chunk, kDiscoveryTimeoutMs)) {
+      if (!session.request(devIdx, nameFeatIdx, 0x01, param, 1, chunk, kDiscoveryTimeoutMs, 5, shouldCancel)) {
         break;
       }
       const size_t copyLen = std::min<size_t>(16, totalLen - offset);
@@ -513,9 +705,12 @@ private:
 
   static void probeDevice(
       IOHIDDeviceRef device, uint32_t usagePage, std::vector<LogitechFnTarget> &targets,
-      std::set<std::string> &seenKeys
+      std::set<std::string> &seenKeys, const CancelCheck &shouldCancel
   )
   {
+    if (shouldCancel && shouldCancel()) {
+      return;
+    }
     const uint32_t productId = getDeviceUInt32Property(device, CFSTR(kIOHIDProductIDKey));
     const int64_t locationId = getDeviceInt64Property(device, CFSTR(kIOHIDLocationIDKey));
     const std::string productName = getDeviceStringProperty(device, CFSTR(kIOHIDProductKey));
@@ -533,10 +728,13 @@ private:
     }
 
     for (uint8_t devIdx : candidateIndices) {
+      if (shouldCancel && shouldCancel()) {
+        return;
+      }
       // HID++ 2.0 Root ping (feature 0x00, func 1) to check device presence quickly.
       const uint8_t pingParams[3] = {0x00, 0x00, 0x5a};
       uint8_t pingReply[20] = {};
-      if (!session.request(devIdx, 0x00, 0x01, pingParams, 3, pingReply, kDiscoveryTimeoutMs)) {
+      if (!session.request(devIdx, 0x00, 0x01, pingParams, 3, pingReply, kDiscoveryTimeoutMs, 5, shouldCancel)) {
         continue;
       }
 
@@ -546,7 +744,10 @@ private:
           kFeatureMultiHostFnInversion, kFeatureNewFnInversion, kFeatureFnInversion
       };
       for (uint16_t candidate : candidateFeatures) {
-        if (lookupFeatureIndex(session, devIdx, candidate, fnFeatureIdx)) {
+        if (shouldCancel && shouldCancel()) {
+          return;
+        }
+        if (lookupFeatureIndex(session, devIdx, candidate, fnFeatureIdx, shouldCancel)) {
           fnFeatureId = candidate;
           break;
         }
@@ -560,12 +761,19 @@ private:
         // Query HOSTS_INFO (0x1815) for the concrete currentHost index instead of passing 0xFF,
         // working around a firmware quirk on MX Keys S where hostIndex=0xFF ignores writes.
         uint8_t hostsFeatIdx = 0;
-        if (lookupFeatureIndex(session, devIdx, kFeatureHostsInfo, hostsFeatIdx)) {
+        if (lookupFeatureIndex(session, devIdx, kFeatureHostsInfo, hostsFeatIdx, shouldCancel)) {
           uint8_t hostsReply[20] = {};
-          if (session.request(devIdx, hostsFeatIdx, 0x00, nullptr, 0, hostsReply, kDiscoveryTimeoutMs, 8)) {
+          if (session.request(devIdx, hostsFeatIdx, 0x00, nullptr, 0, hostsReply, kDiscoveryTimeoutMs, 8, shouldCancel)) {
             hostIndex = hostsReply[7];
+          } else {
+            // Skip caching a stale 0xFF hostIndex if querying HOSTS_INFO failed transiently.
+            continue;
           }
         }
+      }
+
+      if (shouldCancel && shouldCancel()) {
+        return;
       }
 
       LogitechFnTarget target;
@@ -576,7 +784,7 @@ private:
       target.fnFeatureId = fnFeatureId;
       target.fnFeatureIdx = fnFeatureIdx;
       target.hostIndex = hostIndex;
-      target.deviceName = queryDeviceName(session, devIdx);
+      target.deviceName = queryDeviceName(session, devIdx, shouldCancel);
       if (target.deviceName.empty()) {
         target.deviceName = productName.empty() ? "Logitech Keyboard" : productName;
       }
@@ -665,10 +873,13 @@ bool OSXFnKeyController::isEnabledFromEnv()
 OSXFnKeyController::OSXFnKeyController() : OSXFnKeyController(std::make_unique<MacOSXFnKeyBackend>()) {}
 
 OSXFnKeyController::OSXFnKeyController(
-    std::unique_ptr<IOSXFnKeyBackend> backend, std::chrono::milliseconds retryCooldown
+    std::unique_ptr<IOSXFnKeyBackend> backend, std::chrono::milliseconds retryCooldown,
+    std::chrono::milliseconds localRestoreRetryInterval
 )
     : m_backend(std::move(backend)),
       m_retryCooldown(retryCooldown),
+      m_localRetryCooldown(std::min(retryCooldown, std::chrono::milliseconds(250))),
+      m_localRestoreRetryInterval(localRestoreRetryInterval),
       m_worker(&OSXFnKeyController::workerLoop, this)
 {
 }
@@ -676,6 +887,7 @@ OSXFnKeyController::OSXFnKeyController(
 OSXFnKeyController::~OSXFnKeyController()
 {
   restoreAndWait();
+  m_stopAtomic.store(true, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_stop = true;
@@ -700,15 +912,19 @@ void OSXFnKeyController::warmUpAsync(bool invalidateCache)
 
 void OSXFnKeyController::setRemoteScreenActive(bool remoteActive)
 {
-  if (!remoteActive) {
-    m_needsRetry.store(false, std::memory_order_relaxed);
-  }
+  m_desiredRemoteAtomic.store(remoteActive, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(m_mutex);
+    const bool changed = (m_desiredRemote != remoteActive);
     m_desiredRemote = remoteActive;
-    m_retryRequested = false;
-    if (!remoteActive) {
+    if (changed) {
+      m_retryRequested = false;
       m_lastRetryDispatch = {};
+      if (!remoteActive) {
+        m_needsRetry.store(m_hasPendingLocalRestore && !m_appliedRemote, std::memory_order_relaxed);
+      } else {
+        m_forceRestoreAttempt = false;
+      }
     }
   }
   m_cv.notify_all();
@@ -720,11 +936,16 @@ void OSXFnKeyController::retryIfNeeded()
     return;
   }
   std::lock_guard<std::mutex> lock(m_mutex);
-  if (!m_desiredRemote || !m_needsRetry.load(std::memory_order_relaxed)) {
+  if (!m_needsRetry.load(std::memory_order_relaxed)) {
     return;
   }
+  if (!m_desiredRemote && !m_hasPendingLocalRestore) {
+    m_needsRetry.store(false, std::memory_order_relaxed);
+    return;
+  }
+  const auto cooldown = m_desiredRemote ? m_retryCooldown : m_localRetryCooldown;
   const auto now = std::chrono::steady_clock::now();
-  if (m_lastRetryDispatch.time_since_epoch().count() != 0 && (now - m_lastRetryDispatch) < m_retryCooldown) {
+  if (m_lastRetryDispatch.time_since_epoch().count() != 0 && (now - m_lastRetryDispatch) < cooldown) {
     return;
   }
   m_lastRetryDispatch = now;
@@ -734,7 +955,7 @@ void OSXFnKeyController::retryIfNeeded()
 
 void OSXFnKeyController::restoreAndWait()
 {
-  m_needsRetry.store(false, std::memory_order_relaxed);
+  m_desiredRemoteAtomic.store(false, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_desiredRemote = false;
@@ -742,6 +963,9 @@ void OSXFnKeyController::restoreAndWait()
     m_warmUpInvalidate = false;
     m_retryRequested = false;
     m_lastRetryDispatch = {};
+    if (!m_appliedRemote && m_hasPendingLocalRestore) {
+      m_forceRestoreAttempt = true;
+    }
   }
   m_cv.notify_all();
   waitUntilIdle();
@@ -751,43 +975,100 @@ void OSXFnKeyController::waitUntilIdle()
 {
   std::unique_lock<std::mutex> lock(m_mutex);
   m_idleCv.wait(lock, [this] {
-    return !m_busy && !m_warmUpRequested && !m_retryRequested && (m_desiredRemote == m_appliedRemote);
+    return !m_busy && !m_startupRecoveryPending && !m_warmUpRequested && !m_retryRequested &&
+           !m_forceRestoreAttempt && (m_desiredRemote == m_appliedRemote);
   });
+}
+
+std::chrono::milliseconds OSXFnKeyController::computeLocalRetryBackoff(int consecutiveFailures) const
+{
+  if (m_localRestoreRetryInterval.count() <= 0) {
+    return std::chrono::milliseconds(0);
+  }
+  const auto base = m_localRestoreRetryInterval;
+  const auto cap = std::max(base, std::chrono::milliseconds(3000));
+  if (consecutiveFailures <= 2) {
+    return base;
+  }
+  if (consecutiveFailures == 3) {
+    return std::min(base * 2, cap);
+  }
+  return std::min(base * 3, cap);
+}
+
+void OSXFnKeyController::recordLocalRestoreOutcome(bool anyFailure, bool updateAppliedRemote)
+{
+  const bool pending = hasPendingRestore();
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (updateAppliedRemote) {
+    m_appliedRemote = false;
+  }
+  m_hasPendingLocalRestore = pending;
+  m_localRestoreFailures = pending ? std::min(m_localRestoreFailures + 1, 100) : 0;
+  m_needsRetry.store((anyFailure || pending) && !m_desiredRemote, std::memory_order_relaxed);
+  if (!pending) {
+    m_lastRetryDispatch = {};
+  }
 }
 
 void OSXFnKeyController::workerLoop()
 {
   while (true) {
+    bool doStartupRecovery = false;
     bool doWarmUp = false;
     bool doWarmUpInvalidate = false;
     bool doTransition = false;
     bool desiredRemote = false;
-    bool doRetry = false;
+    bool doRemoteRetry = false;
+    bool doLocalRetry = false;
+    bool allowLocalRediscovery = true;
 
     {
       std::unique_lock<std::mutex> lock(m_mutex);
       m_busy = false;
       m_idleCv.notify_all();
 
-      m_cv.wait(lock, [this] {
-        return m_stop || m_warmUpRequested || (m_desiredRemote != m_appliedRemote) ||
-               (m_retryRequested && m_desiredRemote);
-      });
+      auto hasWork = [this] {
+        return m_stop || m_startupRecoveryPending || m_warmUpRequested || (m_desiredRemote != m_appliedRemote) ||
+               (m_retryRequested && (m_desiredRemote || m_hasPendingLocalRestore)) ||
+               (m_forceRestoreAttempt && !m_desiredRemote);
+      };
+
+      bool timedOutForLocalRetry = false;
+      if (!hasWork() && !m_desiredRemote && m_hasPendingLocalRestore && m_localRestoreRetryInterval.count() > 0) {
+        const auto backoff = computeLocalRetryBackoff(m_localRestoreFailures);
+        timedOutForLocalRetry = !m_cv.wait_for(lock, backoff, hasWork);
+      } else {
+        m_cv.wait(lock, hasWork);
+      }
 
       if (m_stop) {
-        if (!m_appliedRemote && !m_desiredRemote) {
-          break;
-        }
         m_desiredRemote = false;
+        m_desiredRemoteAtomic.store(false, std::memory_order_release);
+        m_startupRecoveryPending = false;
         m_warmUpRequested = false;
         m_warmUpInvalidate = false;
         m_retryRequested = false;
+        if (!m_appliedRemote && !m_forceRestoreAttempt) {
+          break;
+        }
       }
 
       m_busy = true;
-      if (m_desiredRemote != m_appliedRemote) {
+      if (m_startupRecoveryPending) {
+        doStartupRecovery = true;
+        m_startupRecoveryPending = false;
+      } else if (m_desiredRemote != m_appliedRemote) {
         doTransition = true;
         desiredRemote = m_desiredRemote;
+        m_retryRequested = false;
+        if (!desiredRemote) {
+          m_forceRestoreAttempt = false;
+        }
+      } else if (m_forceRestoreAttempt && !m_desiredRemote) {
+        doLocalRetry = true;
+        allowLocalRediscovery = true;
+        m_forceRestoreAttempt = false;
         m_retryRequested = false;
       } else if (m_warmUpRequested) {
         doWarmUp = true;
@@ -795,39 +1076,171 @@ void OSXFnKeyController::workerLoop()
         m_warmUpRequested = false;
         m_warmUpInvalidate = false;
       } else if (m_retryRequested && m_desiredRemote) {
-        doRetry = true;
+        doRemoteRetry = true;
         m_retryRequested = false;
+      } else if (m_retryRequested && !m_desiredRemote && m_hasPendingLocalRestore) {
+        doLocalRetry = true;
+        allowLocalRediscovery = true;
+        m_retryRequested = false;
+      } else if (timedOutForLocalRetry && !m_desiredRemote && m_hasPendingLocalRestore) {
+        doLocalRetry = true;
+        allowLocalRediscovery = (m_localRestoreFailures % 4 == 0);
       }
     }
 
-    if (doTransition) {
-      bool anyFailure = false;
+    if (doStartupRecovery) {
+      handleStartupRecovery();
+    } else if (doTransition) {
       if (desiredRemote) {
-        anyFailure = applyRemoteStandardFKeys(false);
+        const bool anyFailure = applyRemoteStandardFKeys(false);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_appliedRemote = true;
+        m_hasPendingLocalRestore = false;
+        m_localRestoreFailures = 0;
+        m_needsRetry.store(anyFailure && m_desiredRemote, std::memory_order_relaxed);
       } else {
-        restoreLocalFKeys();
+        const bool anyFailure = restoreLocalFKeys(true);
+        recordLocalRestoreOutcome(anyFailure, true);
       }
-      std::lock_guard<std::mutex> lock(m_mutex);
-      m_appliedRemote = desiredRemote;
-      m_needsRetry.store(desiredRemote && anyFailure && m_desiredRemote, std::memory_order_relaxed);
     } else if (doWarmUp) {
       handleWarmUp(doWarmUpInvalidate);
-    } else if (doRetry) {
+    } else if (doRemoteRetry) {
       const bool anyFailure = applyRemoteStandardFKeys(true);
       std::lock_guard<std::mutex> lock(m_mutex);
       m_needsRetry.store(anyFailure && m_desiredRemote, std::memory_order_relaxed);
+    } else if (doLocalRetry) {
+      const bool anyFailure = restoreLocalFKeys(allowLocalRediscovery);
+      recordLocalRestoreOutcome(anyFailure, false);
     }
   }
 }
 
-void OSXFnKeyController::handleWarmUp(bool invalidateCache)
+bool OSXFnKeyController::hasPendingRestore() const
 {
-  ensureLogitechTargets(invalidateCache);
+  if (m_hasSavedSystemState && m_overrodeSystemState) {
+    return true;
+  }
+  for (const auto &entry : m_savedLogiStates) {
+    if (entry.second.needsRestore) {
+      return true;
+    }
+  }
+  return false;
 }
 
-void OSXFnKeyController::ensureLogitechTargets(bool forceRediscover)
+void OSXFnKeyController::persistPendingRestoreState() const
 {
   if (!m_backend) {
+    return;
+  }
+  const bool systemNeedsRestore = m_hasSavedSystemState && m_overrodeSystemState && !m_savedSystemStandardFKeys;
+  std::vector<LogitechFnTarget> logiTargets;
+  for (const auto &entry : m_savedLogiStates) {
+    if (entry.second.needsRestore && !entry.second.savedStandardFKeys) {
+      logiTargets.push_back(entry.second.target);
+    }
+  }
+  m_backend->savePendingRestoreState(systemNeedsRestore, logiTargets);
+}
+
+void OSXFnKeyController::loadPersistedRestoreState()
+{
+  if (!m_backend) {
+    return;
+  }
+  bool systemNeedsRestore = false;
+  std::vector<LogitechFnTarget> recoveredTargets;
+  if (!m_backend->loadPendingRestoreState(systemNeedsRestore, recoveredTargets)) {
+    return;
+  }
+
+  if (systemNeedsRestore && !m_hasSavedSystemState) {
+    m_hasSavedSystemState = true;
+    m_savedSystemStandardFKeys = false;
+    m_overrodeSystemState = true;
+    m_remoteSystemConfirmed = false;
+  }
+  for (const auto &target : recoveredTargets) {
+    const std::string key = target.key();
+    if (m_savedLogiStates.find(key) == m_savedLogiStates.end()) {
+      SavedLogitechState saved;
+      saved.target = target;
+      saved.savedStandardFKeys = false;
+      saved.needsRestore = true;
+      saved.remoteConfirmed = false;
+      m_savedLogiStates.emplace(key, std::move(saved));
+    }
+    m_everHadLogitechTargets = true;
+  }
+  if (hasPendingRestore()) {
+    LOG_NOTE("recovered pending macOS Fn-key restore state from previous session");
+  }
+}
+
+void OSXFnKeyController::handleStartupRecovery()
+{
+  loadPersistedRestoreState();
+  if (!hasPendingRestore() || m_desiredRemoteAtomic.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  const bool anyFailure = restoreLocalFKeys(true);
+  recordLocalRestoreOutcome(anyFailure, false);
+}
+
+void OSXFnKeyController::handleWarmUp(bool invalidateCache)
+{
+  auto shouldCancel = [this]() { return m_stopAtomic.load(std::memory_order_acquire); };
+  ensureLogitechTargets(invalidateCache, shouldCancel);
+
+  if (!hasPendingRestore() || m_desiredRemoteAtomic.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  // Reconcile any pending restore target with freshly discovered descriptors (e.g., after sleep/wake).
+  bool migratedAny = false;
+  if (!m_logiTargets.empty()) {
+    std::vector<std::pair<std::string, SavedLogitechState>> migrations;
+    for (auto it = m_savedLogiStates.begin(); it != m_savedLogiStates.end();) {
+      bool migrated = false;
+      for (const auto &fresh : m_logiTargets) {
+        if (samePhysicalLogitechTarget(fresh, it->second.target)) {
+          const std::string newKey = fresh.key();
+          if (newKey != it->first) {
+            SavedLogitechState updated = it->second;
+            updated.target = fresh;
+            migrations.emplace_back(newKey, std::move(updated));
+            it = m_savedLogiStates.erase(it);
+            migrated = true;
+            migratedAny = true;
+          } else {
+            it->second.target = fresh;
+          }
+          break;
+        }
+      }
+      if (!migrated) {
+        ++it;
+      }
+    }
+    for (auto &[newKey, updated] : migrations) {
+      m_savedLogiStates[newKey] = std::move(updated);
+    }
+  }
+
+  const bool anyFailure = restoreLocalFKeys(false);
+  if (migratedAny && hasPendingRestore()) {
+    persistPendingRestoreState();
+  }
+  recordLocalRestoreOutcome(anyFailure, false);
+}
+
+void OSXFnKeyController::ensureLogitechTargets(bool forceRediscover, const IOSXFnKeyBackend::CancelCheck &shouldCancel)
+{
+  if (!m_backend) {
+    return;
+  }
+  if (shouldCancel && shouldCancel()) {
     return;
   }
   if (!forceRediscover && m_targetsDiscovered) {
@@ -841,7 +1254,11 @@ void OSXFnKeyController::ensureLogitechTargets(bool forceRediscover)
     }
   }
 
-  m_logiTargets = m_backend->discoverLogitechTargets();
+  auto discovered = m_backend->discoverLogitechTargets(shouldCancel);
+  if (shouldCancel && shouldCancel()) {
+    return;
+  }
+  m_logiTargets = std::move(discovered);
   m_targetsDiscovered = true;
   if (!m_logiTargets.empty()) {
     m_everHadLogitechTargets = true;
@@ -856,65 +1273,135 @@ bool OSXFnKeyController::applyRemoteStandardFKeys(bool isRetry)
     return false;
   }
 
+  auto shouldCancel = [this]() {
+    return !m_desiredRemoteAtomic.load(std::memory_order_acquire) || m_stopAtomic.load(std::memory_order_acquire);
+  };
+
+  if (shouldCancel()) {
+    return false;
+  }
+
   bool anyFailure = false;
 
   // 1. Apple built-in / macOS HIDFKeyMode
-  if (!m_hasSavedSystemState || !m_overrodeSystemState) {
+  if (!m_hasSavedSystemState) {
     bool currentSystemStandard = false;
     if (m_backend->getSystemStandardFKeys(currentSystemStandard)) {
-      if (!m_hasSavedSystemState) {
-        m_savedSystemStandardFKeys = currentSystemStandard;
-        m_hasSavedSystemState = true;
-      }
-      if (!currentSystemStandard) {
-        if (m_backend->setSystemStandardFKeys(true)) {
-          m_overrodeSystemState = true;
-          LOG_DEBUG("switched macOS HIDFKeyMode to standard F1-F12 for remote screen");
-        } else {
-          LOG_WARN("failed to switch macOS HIDFKeyMode to standard F1-F12");
-          anyFailure = true;
-        }
-      }
+      m_savedSystemStandardFKeys = currentSystemStandard;
+      m_hasSavedSystemState = true;
+      m_remoteSystemConfirmed = currentSystemStandard;
     } else {
       LOG_DEBUG("unable to read macOS HIDFKeyMode");
     }
   }
 
+  if (shouldCancel()) {
+    return false;
+  }
+
+  if (m_hasSavedSystemState && !m_remoteSystemConfirmed) {
+    if (!m_savedSystemStandardFKeys) {
+      const bool newlyOverridden = !m_overrodeSystemState;
+      m_overrodeSystemState = true;
+      if (newlyOverridden) {
+        persistPendingRestoreState();
+      }
+      if (m_backend->setSystemStandardFKeys(true)) {
+        m_remoteSystemConfirmed = true;
+        LOG_DEBUG("switched macOS HIDFKeyMode to standard F1-F12 for remote screen");
+      } else {
+        LOG_WARN("failed to switch macOS HIDFKeyMode to standard F1-F12");
+        anyFailure = true;
+      }
+    } else {
+      m_remoteSystemConfirmed = true;
+    }
+  }
+
+  if (shouldCancel()) {
+    return false;
+  }
+
   // 2. Logitech HID++ 2.0 keyboards
   const bool wasDiscoveredBefore = m_targetsDiscovered && !m_logiTargets.empty();
-  ensureLogitechTargets(isRetry && m_logiTargets.empty());
+  ensureLogitechTargets(isRetry && m_logiTargets.empty(), shouldCancel);
+
+  if (shouldCancel()) {
+    return false;
+  }
+
+  auto findMatchingSaved = [&](const LogitechFnTarget &target) -> std::map<std::string, SavedLogitechState>::iterator {
+    auto it = m_savedLogiStates.find(target.key());
+    if (it != m_savedLogiStates.end()) {
+      return it;
+    }
+    for (auto cur = m_savedLogiStates.begin(); cur != m_savedLogiStates.end(); ++cur) {
+      if (samePhysicalLogitechTarget(cur->second.target, target)) {
+        SavedLogitechState migrated = cur->second;
+        migrated.target = target;
+        m_savedLogiStates.erase(cur);
+        return m_savedLogiStates.emplace(target.key(), std::move(migrated)).first;
+      }
+    }
+    return m_savedLogiStates.end();
+  };
 
   auto applyToTargets = [&](bool &hadFailure) {
     hadFailure = false;
     for (const auto &target : m_logiTargets) {
-      const std::string targetKey = target.key();
-      auto existing = m_savedLogiStates.find(targetKey);
-      if (existing != m_savedLogiStates.end() && existing->second.overrode) {
-        continue;
+      if (shouldCancel()) {
+        return;
       }
 
-      bool currentStandard = false;
-      if (!m_backend->getLogitechStandardFKeys(target, currentStandard)) {
-        hadFailure = true;
+      auto existing = findMatchingSaved(target);
+      if (existing != m_savedLogiStates.end() && existing->second.remoteConfirmed) {
         continue;
       }
 
       if (existing == m_savedLogiStates.end()) {
+        bool currentStandard = false;
+        if (!m_backend->getLogitechStandardFKeys(target, currentStandard, shouldCancel)) {
+          if (shouldCancel()) {
+            return;
+          }
+          hadFailure = true;
+          continue;
+        }
+        if (shouldCancel()) {
+          return;
+        }
+
         SavedLogitechState saved;
         saved.target = target;
         saved.savedStandardFKeys = currentStandard;
-        saved.overrode = false;
-        existing = m_savedLogiStates.emplace(targetKey, std::move(saved)).first;
+        saved.needsRestore = false;
+        saved.remoteConfirmed = currentStandard;
+        existing = m_savedLogiStates.emplace(target.key(), std::move(saved)).first;
       }
 
-      if (!currentStandard) {
-        if (m_backend->setLogitechStandardFKeys(target, true)) {
-          existing->second.overrode = true;
-          LOG_DEBUG(
-              "switched Logitech keyboard \"%s\" to standard F1-F12 for remote screen", target.deviceName.c_str()
-          );
+      if (!existing->second.remoteConfirmed) {
+        if (shouldCancel()) {
+          return;
+        }
+        if (!existing->second.savedStandardFKeys) {
+          // Conservatively record needsRestore BEFORE sending SET(true) so that even if
+          // the HID++ reply times out after the packet landed on the keyboard (or Deskflow
+          // exits unexpectedly), returning to macOS will always restore special-function keys.
+          const bool newlyOverridden = !existing->second.needsRestore;
+          existing->second.needsRestore = true;
+          if (newlyOverridden) {
+            persistPendingRestoreState();
+          }
+          if (m_backend->setLogitechStandardFKeys(target, true)) {
+            existing->second.remoteConfirmed = true;
+            LOG_DEBUG(
+                "switched Logitech keyboard \"%s\" to standard F1-F12 for remote screen", target.deviceName.c_str()
+            );
+          } else {
+            hadFailure = true;
+          }
         } else {
-          hadFailure = true;
+          existing->second.remoteConfirmed = true;
         }
       }
     }
@@ -923,16 +1410,26 @@ bool OSXFnKeyController::applyRemoteStandardFKeys(bool isRetry)
   bool logiFailed = false;
   applyToTargets(logiFailed);
 
+  if (shouldCancel()) {
+    return false;
+  }
+
   // If a previously cached target failed (e.g. receiver replugged or wireless keyboard asleep),
   // rediscover once. If rediscovery returns empty while we previously had a Logitech keyboard,
   // keep logiFailed=true so key activity retries once the wireless keyboard wakes up.
   if (logiFailed && wasDiscoveredBefore) {
     LOG_DEBUG("re-discovering Logitech Fn-inversion keyboards after transient failure");
-    ensureLogitechTargets(true);
+    ensureLogitechTargets(true, shouldCancel);
+    if (shouldCancel()) {
+      return false;
+    }
     if (m_logiTargets.empty()) {
       logiFailed = true;
     } else {
       applyToTargets(logiFailed);
+      if (shouldCancel()) {
+        return false;
+      }
     }
   } else if (m_logiTargets.empty() && m_everHadLogitechTargets) {
     logiFailed = true;
@@ -946,34 +1443,45 @@ bool OSXFnKeyController::applyRemoteStandardFKeys(bool isRetry)
   return anyFailure;
 }
 
-void OSXFnKeyController::restoreLocalFKeys()
+bool OSXFnKeyController::restoreLocalFKeys(bool allowRediscovery)
 {
-  m_needsRetry.store(false, std::memory_order_relaxed);
-
   if (!m_backend) {
-    return;
+    return false;
   }
+
+  bool anyFailure = false;
+  bool stateChanged = false;
 
   // 1. Restore macOS HIDFKeyMode only if we overrode it.
   if (m_hasSavedSystemState && m_overrodeSystemState) {
+    m_remoteSystemConfirmed = false;
     if (m_backend->setSystemStandardFKeys(m_savedSystemStandardFKeys)) {
       LOG_DEBUG(
           "restored macOS HIDFKeyMode to %s", m_savedSystemStandardFKeys ? "standard F1-F12" : "special feature keys"
       );
+      m_hasSavedSystemState = false;
+      m_savedSystemStandardFKeys = false;
+      m_overrodeSystemState = false;
+      stateChanged = true;
     } else {
-      LOG_WARN("failed to restore macOS HIDFKeyMode");
+      LOG_WARN("failed to restore macOS HIDFKeyMode; keeping pending restore for retry");
+      anyFailure = true;
     }
+  } else {
+    m_hasSavedSystemState = false;
+    m_savedSystemStandardFKeys = false;
+    m_overrodeSystemState = false;
+    m_remoteSystemConfirmed = false;
   }
-  m_hasSavedSystemState = false;
-  m_savedSystemStandardFKeys = false;
-  m_overrodeSystemState = false;
 
   // 2. Restore Logitech keyboards only if we overrode them.
-  bool anyLogiRestoreFailed = false;
-  std::vector<SavedLogitechState> failedRestores;
-  for (const auto &entry : m_savedLogiStates) {
-    const auto &saved = entry.second;
-    if (!saved.overrode) {
+  std::vector<std::string> succeededKeys;
+  std::vector<std::string> failedKeys;
+
+  for (auto &[key, saved] : m_savedLogiStates) {
+    saved.remoteConfirmed = false;
+    if (!saved.needsRestore) {
+      succeededKeys.push_back(key);
       continue;
     }
     if (m_backend->setLogitechStandardFKeys(saved.target, saved.savedStandardFKeys)) {
@@ -981,30 +1489,90 @@ void OSXFnKeyController::restoreLocalFKeys()
           "restored Logitech keyboard \"%s\" to %s", saved.target.deviceName.c_str(),
           saved.savedStandardFKeys ? "standard F1-F12" : "special feature keys"
       );
+      succeededKeys.push_back(key);
+      stateChanged = true;
     } else {
-      anyLogiRestoreFailed = true;
-      failedRestores.push_back(saved);
+      failedKeys.push_back(key);
     }
   }
 
-  if (anyLogiRestoreFailed) {
-    ensureLogitechTargets(true);
-    for (const auto &saved : failedRestores) {
-      for (const auto &fresh : m_logiTargets) {
-        if (fresh.productId == saved.target.productId && fresh.deviceIndex == saved.target.deviceIndex &&
-            fresh.fnFeatureId == saved.target.fnFeatureId) {
-          if (m_backend->setLogitechStandardFKeys(fresh, saved.savedStandardFKeys)) {
-            LOG_DEBUG("restored Logitech keyboard \"%s\" after rediscovery", fresh.deviceName.c_str());
-          } else {
-            LOG_WARN("failed to restore Logitech keyboard \"%s\"", fresh.deviceName.c_str());
+  for (const auto &key : succeededKeys) {
+    m_savedLogiStates.erase(key);
+  }
+
+  if (!failedKeys.empty()) {
+    if (!allowRediscovery) {
+      anyFailure = true;
+    } else {
+      auto shouldCancelRediscovery = [this]() {
+        return m_desiredRemoteAtomic.load(std::memory_order_acquire) || m_stopAtomic.load(std::memory_order_acquire);
+      };
+
+      std::vector<LogitechFnTarget> freshTargets;
+      bool cancelled = shouldCancelRediscovery();
+      if (!cancelled) {
+        freshTargets = m_backend->discoverLogitechTargets(shouldCancelRediscovery);
+        cancelled = shouldCancelRediscovery();
+      }
+
+      if (cancelled) {
+        anyFailure = true;
+      } else {
+        if (!freshTargets.empty()) {
+          m_logiTargets = freshTargets;
+          m_targetsDiscovered = true;
+          m_everHadLogitechTargets = true;
+        }
+
+        for (const auto &oldKey : failedKeys) {
+          auto it = m_savedLogiStates.find(oldKey);
+          if (it == m_savedLogiStates.end()) {
+            continue;
           }
-          break;
+
+          const std::string devName = it->second.target.deviceName;
+          const LogitechFnTarget *matchedFresh = nullptr;
+          for (const auto &fresh : freshTargets) {
+            if (samePhysicalLogitechTarget(fresh, it->second.target)) {
+              matchedFresh = &fresh;
+              break;
+            }
+          }
+
+          if (matchedFresh != nullptr) {
+            if (m_backend->setLogitechStandardFKeys(*matchedFresh, it->second.savedStandardFKeys)) {
+              LOG_DEBUG("restored Logitech keyboard \"%s\" after rediscovery", matchedFresh->deviceName.c_str());
+              m_savedLogiStates.erase(it);
+              stateChanged = true;
+              continue;
+            }
+
+            const std::string newKey = matchedFresh->key();
+            if (newKey != oldKey) {
+              SavedLogitechState updated = it->second;
+              updated.target = *matchedFresh;
+              m_savedLogiStates.erase(it);
+              m_savedLogiStates[newKey] = std::move(updated);
+              stateChanged = true;
+            } else {
+              it->second.target = *matchedFresh;
+            }
+          }
+
+          LOG_WARN(
+              "failed to restore Logitech keyboard \"%s\"; keeping pending restore for automatic retry", devName.c_str()
+          );
+          anyFailure = true;
         }
       }
     }
   }
 
-  m_savedLogiStates.clear();
+  if (stateChanged || !hasPendingRestore()) {
+    persistPendingRestoreState();
+  }
+
+  return anyFailure;
 }
 
 #pragma clang diagnostic pop

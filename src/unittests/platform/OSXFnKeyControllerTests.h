@@ -23,6 +23,12 @@ private Q_SLOTS:
   void retriesAfterEmptyRediscoveryDuringSleep();
   void rediscoversLogitechTargetOnCachedFailure();
   void coalescesRapidTransitionsAndRestoresOnDestroy();
+  void retriesLocalRestoreOnKeyActivityWithoutPoisoningSavedState();
+  void retriesLocalRestoreAutomaticallyInBackground();
+  void restoresEvenIfRemoteSetTimedOutAfterLanding();
+  void abortsInFlightRemoteSwitchWhenReturningLocally();
+  void recoversPersistedPendingRestoreOnStartup();
+  void restoreAndWaitDoesNotHangWhenDeviceOffline();
 
 private:
   Arch m_arch;

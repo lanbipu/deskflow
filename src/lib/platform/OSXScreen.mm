@@ -1073,7 +1073,7 @@ void OSXScreen::displayReconfigurationCallback(
 
 bool OSXScreen::onKey(CGEventRef event)
 {
-  if (m_isPrimary && !m_isOnScreen && m_fnKeyController) {
+  if (m_isPrimary && m_fnKeyController) {
     m_fnKeyController->retryIfNeeded();
   }
 
@@ -1187,7 +1187,7 @@ bool OSXScreen::onKey(CGEventRef event)
 
 void OSXScreen::onMediaKey(CGEventRef event)
 {
-  if (m_isPrimary && !m_isOnScreen && m_fnKeyController) {
+  if (m_isPrimary && m_fnKeyController) {
     m_fnKeyController->retryIfNeeded();
   }
 
