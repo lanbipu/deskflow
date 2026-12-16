@@ -118,6 +118,10 @@ private:
   // of the button pressed using the mac button mapping.
   bool onMouseButton(bool pressed, uint16_t macButton);
   bool onMouseWheel(int32_t xDelta, int32_t yDelta) const;
+  // translate a swipe gesture (e.g. a mouse back / forward side button
+  // implemented by Logi Options+) into extra mouse buttons 4 / 5 while the
+  // cursor is on a secondary screen
+  void onSwipeGesture(CGEventRef event);
 
   void constructMouseButtonEventMap();
 

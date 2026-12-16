@@ -31,6 +31,13 @@ elseif(APPLE)
     SOURCE OSXKeyStateTests.cpp
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
   )
+  create_test(
+    NAME OSXSwipeNavigationTests
+    DEPENDS platform
+    LIBS base arch
+    SOURCE OSXSwipeNavigationTests.cpp
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
+  )
 elseif(UNIX)
   if (BUILD_X11_SUPPORT)
     create_test(

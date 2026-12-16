@@ -31,6 +31,7 @@
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
 #include "platform/OSXScreenSaver.h"
+#include "platform/OSXSwipeNavigation.h"
 
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSScreen.h>
@@ -1041,6 +1042,34 @@ bool OSXScreen::onMouseButton(bool pressed, uint16_t macButton)
   return true;
 }
 
+void OSXScreen::onSwipeGesture(CGEventRef event)
+{
+  OSXSwipeNavigation navigation = OSXSwipeNavigation::None;
+  @autoreleasepool {
+    NSEvent *nsEvent = nil;
+    @try {
+      nsEvent = [NSEvent eventWithCGEvent:event];
+    } @catch (NSException *) {
+      nsEvent = nil;
+    }
+    if (nsEvent == nil || nsEvent.type != NSEventTypeSwipe) {
+      return;
+    }
+    navigation = classifyOSXSwipeNavigation(nsEvent.phase == NSEventPhaseEnded, nsEvent.deltaX, nsEvent.deltaY);
+  }
+
+  const uint16_t macButton = osxSwipeNavigationMacButton(navigation);
+  if (macButton == 0) {
+    return;
+  }
+
+  LOG_DEBUG(
+      "swipe gesture on secondary mapped to %s button", navigation == OSXSwipeNavigation::Back ? "back" : "forward"
+  );
+  onMouseButton(true, macButton);
+  onMouseButton(false, macButton);
+}
+
 bool OSXScreen::onMouseWheel(int32_t xDelta, int32_t yDelta) const
 {
   LOG_DEBUG1("event: button wheel delta=%+d,%+d", xDelta, yDelta);
@@ -1899,6 +1928,18 @@ CGEventRef OSXScreen::handleCGInputEvent(CGEventTapProxy proxy, CGEventType type
   case NX_NULLEVENT:
     break;
   default:
+    if (type == static_cast<CGEventType>(NSEventTypeGesture)) {
+      // Gesture events (raw CGEventType 29) carry swipes, including the ones
+      // Logi Options+ synthesizes for the mouse's back / forward side buttons.
+      // Locally they go to macOS untouched; on a remote screen a horizontal
+      // swipe becomes the extra mouse button the remote OS treats as back /
+      // forward.
+      if (!screen->m_isOnScreen) {
+        screen->onSwipeGesture(event);
+      }
+      break;
+    }
+
     if (type == NX_SYSDEFINED) {
       if (isMediaKeyEvent(event)) {
         LOG_DEBUG2("detected media key event");

@@ -116,6 +116,15 @@
   - `src/unittests/platform/OSXKeyStateTests.{h,cpp}`：新增单测覆盖单键按放、与左 Option/左 Control 并发按放、无设备位合成事件、幂等性、组合键 `mapKeyFromEvent`（`右 Option + C` → `'c'` + `KeyModifierControl`）及环境变量解析。
 - **本机配套配置**：已在 `~/Library/LaunchAgents/org.deskflow.deskflow.autostart.plist` 与 `launchctl setenv` 中配置 `DESKFLOW_OSX_RIGHT_OPTION_AS_CONTROL=1`。
 
+### 10. macOS 远端将滑动手势转为鼠标侧键（适配 Logi Options+ 后退 / 前进键）
+
+- **背景**：Logi Options+ 将 MX Master 3 侧边「后退 / 前进」键（`c83` / `c86`，分配为 `OSX_GESTURE_BACK` / `OSX_GESTURE_FORWARD`）实现为由 `logioptionsplus_agent` 合成的 macOS 滑动手势：原始 `CGEventType 29`（`NSEventTypeGesture`），转为 `NSEvent` 后类型为 `NSEventTypeSwipe`，先发 `phase=Began`、`deltaX=0`，再发 `phase=Ended`、`deltaX=+1`（后退）/ `-1`（前进）。原版事件回调不处理该类型，光标在 Windows 客户端时侧键被静默丢弃。
+- **改动文件**：
+  - `src/lib/platform/OSXSwipeNavigation.h`：纯函数 `classifyOSXSwipeNavigation()`（仅 `Ended` 且以水平方向为主、`|deltaX| >= 0.5` 的滑动判定为后退 / 前进）与 `osxSwipeNavigationMacButton()`（后退 → mac 按键 4 → `kButtonExtra0` → Windows `XBUTTON1`，前进 → 5 → `kButtonExtra1` → `XBUTTON2`）。
+  - `src/lib/platform/OSXScreen.{h,mm}`：`handleCGInputEvent()` 的 `default` 分支在光标位于远端（`!m_isOnScreen`）时将手势事件交给新增的 `onSwipeGesture()`，用 `[NSEvent eventWithCGEvent:]` 解析后立即发送一次侧键按下 + 松开；光标在 Mac 本机时手势原样交还系统，不影响 Safari 等的手势式后退。
+  - `src/unittests/platform/OSXSwipeNavigationTests.{h,cpp}`、`src/unittests/platform/CMakeLists.txt`：覆盖 Options+ 侧键、`Began` 阶段不重复触发、纵向/过小/NaN 滑动忽略与按键映射。
+- **已知限制**：只能发送单击（无法按住侧键）；拇指滚轮未处理——其行为取决于 Mac 前台 App 的 Options+ 配置文件（默认为横向滚动，Chrome / Safari 配置为 `Ctrl+Tab` / `Ctrl+Shift+Tab` 切标签页），需在 Options+ 中自行调整。
+
 ---
 
 ## macOS 本地构建、测试与部署说明

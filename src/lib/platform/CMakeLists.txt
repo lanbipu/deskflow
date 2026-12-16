@@ -91,6 +91,7 @@ elseif(APPLE)
     OSXScreenSaverControl.h
     OSXScreenSaverUtil.h
     OSXScreenSaverUtil.m
+    OSXSwipeNavigation.h
     OSXUchrKeyResource.cpp
     OSXUchrKeyResource.h
   )
